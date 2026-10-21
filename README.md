@@ -1,46 +1,97 @@
-# Clash Check (FreeCAD add-on)
+# Clash Check for FreeCAD
 
-A solid interference check for FreeCAD 1.x assemblies.
+A solid interference (clash) check for FreeCAD assemblies.
 
-**Rule:** a clash is *solid penetration*, meaning the solids of `a.common(b)` whose volume is above a numerical
-tolerance (default `1e-4` mm³). Nominal face-to-face contact gives a zero-volume interface (faces, edges or points) and
-is a valid fit. Models stay at their true engineering dimensions; nothing is moved apart to satisfy the check.
+![A pin through a bracket wall and a block sunk into a plate, each clash shown as a red solid](docs/images/demo.png)
 
-- **Nothing is excused.** There is no "expected" list and no whitelist: a designed penetration is reported like any
-  other, and the reader judges it.
-- **One record per penetration piece**, each with its own volume and box. Pieces are never merged per pair.
+**The rule:** a clash is *solid penetration*, meaning the solids of `a.common(b)` whose volume is above a numerical
+tolerance (default `1e-4` mm³). Nominal face-to-face contact gives a zero-volume interface (faces, edges or points),
+and that is a valid fit. Models stay at their true engineering dimensions: nothing has to be moved apart to satisfy
+the check.
+
+- **Nothing is excused.** There is no "expected" list and no whitelist. A designed penetration, such as a press fit or
+  a supplier model that draws a spring uncompressed, is reported like any other, and the reader judges it.
+- **One record per penetration piece**, each with its own volume and bounding box. Two separate overlaps between the
+  same two parts are two records, never one merged total.
 - **Fails closed.** A boolean that fails is an error, and the result is not ok.
 
+FreeCAD has no built-in interference check yet ([FreeCAD issue #28165](https://github.com/FreeCAD/FreeCAD/issues/28165)).
+
+## Status
+Version 0.1.0. Tested with FreeCAD 1.1.3 on macOS. It should work on FreeCAD 1.0 and later; reports from other
+versions and platforms are welcome.
+
 ## Install
-Link (or copy) the `ClashCheck` folder into FreeCAD's user `Mod` folder, then restart FreeCAD. On macOS with
-FreeCAD 1.1:
+
+### Addon Manager, custom repository (works now)
+1. **Edit → Preferences → Addon Manager → Custom repositories**: add
+   `https://github.com/MoheyElbaz/FreeCAD-ClashCheck` with branch `main`.
+2. Open **Tools → Addon Manager**, find **ClashCheck**, click **Install**, and restart FreeCAD.
+
+Once the add-on is listed in the official FreeCAD Addon Index, step 1 is no longer needed.
+
+### Manual
+Clone the repository into the `Mod` folder of FreeCAD's user data folder, named `ClashCheck`, then restart FreeCAD.
+Type `App.getUserAppDataDir()` in FreeCAD's Python console to see that folder. For example, on macOS with FreeCAD 1.1:
 
 ```sh
-ln -s "$PWD/ClashCheck" "$HOME/Library/Application Support/FreeCAD/v1-1/Mod/ClashCheck"
+git clone https://github.com/MoheyElbaz/FreeCAD-ClashCheck.git \
+  "$HOME/Library/Application Support/FreeCAD/v1-1/Mod/ClashCheck"
 ```
 
-## GUI
+## Use in the GUI
 Switch to the **Clash Check** workbench. It has three commands:
-- **Check clashes**: runs on the selected objects (two or more), or on every visible shape of the active document.
-  If fewer than two shapes are visible (for example a file saved by a headless script, whose links open hidden), it
-  checks every shape object and says so in the console. It adds a `ClashResults` group with one red solid per
-  penetration piece, dims the other parts, and opens a results table. Double-click a row to zoom to that clash.
-- **Clear clash results**: removes the red solids and restores the parts.
-- **Export clash report**: writes markdown and CSV.
 
-## Python (headless, also in `freecadcmd`)
+- **Check clashes** runs on the selected objects (two or more), or on every visible shape of the active document. If
+  fewer than two shapes are visible (for example a file saved by a headless script, whose links open hidden), it
+  checks every shape object and says so in the report view. It adds a `ClashResults` group with one red solid per
+  penetration piece, dims the other parts, and opens a results table. Double-click a row to zoom to that clash.
+- **Clear clash results** removes the red solids and restores the parts.
+- **Export clash report** writes the last result as Markdown and CSV.
+
+Part features, App::Links and App::Part containers are all supported, each in its global placement. A compound (for
+example an imported board with its components) is split into its children, and each child is reported as
+`Label[i]`.
+
+## Use from Python (also headless, in `freecadcmd`)
 ```python
-import clashcheck.core as cc
-items = cc.collect(doc=App.ActiveDocument)                      # or cc.items_from_shapes([(label, shape), ...])
-result = cc.check(items)                                        # tolerance=1e-4 mm3
+from freecad.ClashCheck import core as cc
+
+items = cc.collect(doc=App.ActiveDocument)        # or cc.items_from_shapes([(label, shape), ...])
+result = cc.check(items)                          # tolerance=1e-4 mm3
+for c in result.clashes:
+    print(c.piece_a, c.piece_b, c.volume, c.box)  # box = (xmin, xmax, ymin, ymax, zmin, zmax)
 print(cc.report_markdown(result))
-assert result.ok                                                 # no clash, no error
+assert result.ok                                  # no clash and no error
 ```
 
-`collect` takes Part features and App::Links, expands App::Part containers and groups, and uses each object's
-global placement. A compound is split into its children (`Label[i]`), and a multi-solid shape into its solids.
+Check a saved file from the command line (exit code 0 means no clash and no error):
+
+```sh
+CLASHCHECK_FILE=assembly.FCStd CLASHCHECK_OUT=report.md freecadcmd tools/check_file.py
+```
+
+## Performance
+Every pair of pieces whose bounding boxes touch goes through an exact boolean, so a large assembly takes a while:
+about 40 parts split into about 90 pieces take around three minutes on a laptop. A progress dialog with **Cancel** is
+shown in the GUI.
 
 ## Tests
 ```sh
-/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd ClashCheck/tests/test_core.py
+freecadcmd tests/test_core.py
 ```
+The tests assert measured volumes and boxes: face contact, a 0.1 mm penetration, two separate penetrations, a part
+wholly inside another, the tolerance boundary, curved contact, compound children, a forced boolean failure, App::Link
+and App::Part placements, and repeated runs.
+
+## Contributing
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+Copyright (C) 2026 Mohey Elbaz.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text
+(SPDX: `GPL-3.0-or-later`).
