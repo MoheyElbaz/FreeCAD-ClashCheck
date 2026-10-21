@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>Clash Check</name>
+  <description>Solid interference (clash) check: a clash is solid penetration volume between parts; nominal face contact is a valid fit. Red result solids, a results table, markdown/CSV reports, and a headless Python API.</description>
+  <version>0.1.0</version>
+  <date>2026-10-21</date>
+  <maintainer email="clashcheck@users.noreply.github.com">Clash Check contributors</maintainer>
+  <license>Proprietary (owner to choose a licence before any release)</license>
+  <freecadmin>1.0.0</freecadmin>
+  <content>
+    <workbench>
+      <classname>ClashCheckWorkbench</classname>
+      <name>Clash Check</name>
+      <icon>resources/ClashCheck.svg</icon>
+      <!-- InitGui.py lives at the package root: without an explicit subdirectory FreeCAD loads nothing. -->
+      <subdirectory>./</subdirectory>
+    </workbench>
+  </content>
+</package>
