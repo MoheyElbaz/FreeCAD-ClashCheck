@@ -11,6 +11,7 @@ from . import core
 ICON_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources")
 RED = (1.0, 0.0, 0.0)
 _LAST = {}          # doc name -> (result, objects made, {object name: previous transparency})
+_PANEL = []        # the results panel while it is open
 
 
 def _icon(name):
@@ -66,10 +67,10 @@ class ResultsPanel:
         Gui.SendMsgToActiveView("ViewSelection")
 
     def accept(self):
-        Gui.Control.closeDialog()
-        return True
+        return self.reject()
 
     def reject(self):
+        _PANEL.clear()
         Gui.Control.closeDialog()
         return True
 
@@ -125,8 +126,21 @@ def run(objects=None, tolerance=core.DEFAULT_TOLERANCE, dim_others=True):
     App.Console.PrintMessage(f"Clash Check: {result.summary()}\n")
     for a, b, m in result.errors:
         App.Console.PrintError(f"Clash Check ERROR (not tested): {a} x {b}: {m}\n")
-    Gui.Control.showDialog(ResultsPanel(doc, result, made))
+    _show_panel(ResultsPanel(doc, result, made))
     return result
+
+
+def _show_panel(panel):
+    """A new run replaces this add-on's own open results panel; another tool's open task dialog (a sketch, a
+    placement) is never closed for it: the results then stay in the report view and the ClashResults group."""
+    if Gui.Control.activeDialog():
+        if not _PANEL:
+            App.Console.PrintWarning("Clash Check: another task dialog is open; results are in the ClashResults group\n")
+            return
+        _PANEL.clear()
+        Gui.Control.closeDialog()
+    Gui.Control.showDialog(panel)
+    _PANEL.append(panel)
 
 
 def clear(doc=None):

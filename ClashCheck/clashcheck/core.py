@@ -30,6 +30,7 @@ import FreeCAD as App
 import Part
 
 DEFAULT_TOLERANCE = 1e-4        # mm3: solid penetration below this is boolean noise
+RESULT_MARK = "ClashCheckResult"    # property on every object make_result_objects adds
 
 
 class Cancelled(Exception):
@@ -165,6 +166,8 @@ def collect(objects=None, doc=None, split_compounds=True, visible_only=True):
         add(o)
     items = []
     for o in expanded:
+        if is_result(o):            # an earlier run's red solids are never parts (they would clash with everything)
+            continue
         if visible_only and not _visible(o):
             continue
         shape = global_shape(o)
@@ -311,6 +314,16 @@ def report_csv(result):
     return buf.getvalue()
 
 
+def _mark_result(o):
+    o.addProperty("App::PropertyBool", RESULT_MARK, "Clash Check", "Made by Clash Check; never checked as a part")
+    setattr(o, RESULT_MARK, True)
+
+
+def is_result(o):
+    """True for a result solid or group made by make_result_objects (also after the file is saved and reopened)."""
+    return bool(getattr(o, RESULT_MARK, False))
+
+
 def make_result_objects(doc, result, group_name="ClashResults"):
     """Add one Part::Feature per penetration piece to ``doc`` in a group (replacing an earlier group of that name)."""
     old = doc.getObject(group_name)
@@ -319,12 +332,14 @@ def make_result_objects(doc, result, group_name="ClashResults"):
             doc.removeObject(o.Name)
         doc.removeObject(old.Name)
     grp = doc.addObject("App::DocumentObjectGroup", group_name)
+    _mark_result(grp)
     grp.Label = f"Clash results ({len(result.clashes)} clash, {len(result.errors)} error)"
     made = []
     for k, c in enumerate(result.clashes, 1):
         o = doc.addObject("Part::Feature", f"Clash{k:03d}")
         o.Shape = c.shape
         o.Label = f"Clash {k}: {c.piece_a} x {c.piece_b} {c.volume:.3f} mm3"
+        _mark_result(o)
         grp.addObject(o)
         made.append(o)
     doc.recompute()

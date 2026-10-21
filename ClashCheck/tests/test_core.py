@@ -112,6 +112,11 @@ vols = sorted(round(c.volume, 6) for c in r.clashes)
 expect("link at x 9.5 penetrates 0.5 x 10 x 10 = 50 mm3; container child 2 x 2 x 1 = 4 mm3", vols == [4.0, 50.0], (pairs, vols))
 grp, made = core.make_result_objects(doc, r)
 expect("one result solid per clash", len(made) == 2 and all(abs(m.Shape.Volume - c.volume) < 1e-6 for m, c in zip(made, r.clashes)))
+again = sorted(i.label for i in core.collect(doc=doc))
+expect("a second collect skips the red result solids", again == ["A", "Inner", "L"], again)
+r_again = core.check(core.collect(doc=doc))
+expect("a second check gives the same clashes", sorted(round(c.volume, 6) for c in r_again.clashes) == [4.0, 50.0],
+       [c.volume for c in r_again.clashes])
 App.closeDocument(doc.Name)
 
 # 10. reports carry every piece
