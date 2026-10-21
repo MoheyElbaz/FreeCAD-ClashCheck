@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Mohey Elbaz
+
 """
 Clash Check core: solid interference between FreeCAD shapes (headless, no GUI imports).
 
@@ -15,7 +18,7 @@ nothing is moved apart to satisfy the check.
 
 Use
 ---
-    import clashcheck.core as cc
+    from freecad.ClashCheck import core as cc
     items = cc.collect(doc=App.ActiveDocument)            # or cc.collect(objects=[...]) or cc.items_from_shapes(...)
     result = cc.check(items)                               # tolerance=1e-4 mm3
     print(cc.report_markdown(result))

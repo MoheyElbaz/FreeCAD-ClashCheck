@@ -1,14 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Mohey Elbaz
+
 """
 Check one saved FreeCAD document headless:
-    CLASHCHECK_FILE=assembly.FCStd [CLASHCHECK_OUT=report.md] freecadcmd ClashCheck/tools/check_file.py
+    CLASHCHECK_FILE=assembly.FCStd [CLASHCHECK_OUT=report.md] freecadcmd tools/check_file.py
 Every visible shape object (App::Links included) is checked against every other. Exit code 0 = no clash, no error.
 """
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import FreeCAD as App
-from clashcheck import core
+import freecad
+
+# also runs from a clone that is not installed in FreeCAD's Mod folder
+_PKG_PARENT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "freecad")
+if _PKG_PARENT not in freecad.__path__:
+    freecad.__path__.append(_PKG_PARENT)
+
+from freecad.ClashCheck import core
 
 path = os.environ["CLASHCHECK_FILE"]
 doc = App.openDocument(path)

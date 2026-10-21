@@ -1,19 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Mohey Elbaz
+
 """
 Headless tests for clashcheck.core. Run:
-    /Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd ClashCheck/tests/test_core.py
+    freecadcmd tests/test_core.py        (macOS: /Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd)
 Exit code 0 = all passed. Each test asserts measured values (counts, volumes, boxes), not just "no exception".
 """
 import math
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-
 import FreeCAD as App
 import Part
+import freecad
 
-from clashcheck import core
+# also runs from a clone that is not installed in FreeCAD's Mod folder
+_PKG_PARENT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "freecad")
+if _PKG_PARENT not in freecad.__path__:
+    freecad.__path__.append(_PKG_PARENT)
+
+from freecad.ClashCheck import core
 
 V = App.Vector
 FAILS = []

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Mohey Elbaz
+
 """Clash Check GUI: commands, progress, red result solids and a results table."""
 
 import os
@@ -8,7 +11,7 @@ from PySide import QtCore, QtGui
 
 from . import core
 
-ICON_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources")
+ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources", "icons")
 RED = (1.0, 0.0, 0.0)
 _LAST = {}          # doc name -> (result, objects made, {object name: previous transparency})
 _PANEL = []        # the results panel while it is open
