@@ -2,8 +2,8 @@
 <package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
   <name>ClashCheck</name>
   <description>Solid interference (clash) check for assemblies. A clash is solid penetration volume between parts; face-to-face contact is a valid fit. Each clash is shown as a red solid in a results table; reports export to Markdown and CSV; a headless Python API is included.</description>
-  <version>0.1.0</version>
-  <date>2026-10-21</date>
+  <version>0.1.1</version>
+  <date>2026-12-08</date>
   <freecadmin>1.0.0</freecadmin>
   <maintainer email="mohey.elbaz@hotmail.com">Mohey Elbaz</maintainer>
   <author>Mohey Elbaz</author>

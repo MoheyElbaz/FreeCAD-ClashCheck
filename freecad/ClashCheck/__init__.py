@@ -8,4 +8,4 @@ FreeCAD imports this package at every startup, also without the GUI: keep it fre
 The headless API is ``from freecad.ClashCheck import core``.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"

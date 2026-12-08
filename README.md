@@ -20,8 +20,8 @@ the check.
 FreeCAD has no built-in interference check yet ([FreeCAD issue #28165](https://github.com/FreeCAD/FreeCAD/issues/28165)).
 
 ## Status
-Version 0.1.0. Tested with FreeCAD 1.1.3 on macOS. It should work on FreeCAD 1.0 and later; reports from other
-versions and platforms are welcome.
+Version 0.1.1. The tests run on every push with FreeCAD 1.0.2, 1.1.4 and 26.3 on Linux, and I use it with FreeCAD 1.1.3
+on macOS. It needs FreeCAD 1.0 or later. Reports from other versions and platforms are welcome.
 
 ## Install
 
