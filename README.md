@@ -1,5 +1,7 @@
 # Clash Check for FreeCAD
 
+[![Tests](https://github.com/MoheyElbaz/FreeCAD-ClashCheck/actions/workflows/tests.yml/badge.svg)](https://github.com/MoheyElbaz/FreeCAD-ClashCheck/actions/workflows/tests.yml)
+
 A solid interference (clash) check for FreeCAD assemblies.
 
 ![A pin through a bracket wall and a block sunk into a plate, each clash shown as a red solid](docs/images/demo.png)

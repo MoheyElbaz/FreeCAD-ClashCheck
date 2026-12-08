@@ -1,0 +1,44 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: FreeCAD ${{ matrix.freecad }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - freecad: "1.0.2"
+            appimage: FreeCAD_1.0.2-conda-Linux-x86_64-py311.AppImage
+            sha256: e00be00ad9fdb12b05c5002bfd1aa2ea8126f2c1d4e2fb603eb7423b72904f61
+          - freecad: "1.1.4"
+            appimage: FreeCAD_1.1.4-Linux-x86_64-py311.AppImage
+            sha256: f6dc6ba676e5ac96a565ebc8d657232f94c6158e85b4352141bd1a46f6b43434
+          - freecad: "26.3"
+            appimage: FreeCAD_26.3-Linux-x86_64.AppImage
+            sha256: e2028091b1e4168ce75f62f49e9a6694932f7865911a712efed1368ee96c39b2
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Get FreeCAD ${{ matrix.freecad }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL -o FreeCAD.AppImage \
+            "https://github.com/FreeCAD/FreeCAD/releases/download/${{ matrix.freecad }}/${{ matrix.appimage }}"
+          echo "${{ matrix.sha256 }}  FreeCAD.AppImage" | sha256sum -c -
+          chmod +x FreeCAD.AppImage
+          ./FreeCAD.AppImage --appimage-extract > /dev/null
+
+      - name: Run the tests
+        # exit code: 0 all passed, 1 a test failed, 2 the run crashed
+        run: '"$RUNNER_TEMP/squashfs-root/AppRun" freecadcmd tests/test_core.py'
