@@ -90,7 +90,8 @@ wholly inside another, the tolerance boundary, curved contact, compound children
 and App::Part placements, and repeated runs.
 
 ## Contributing
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see
+[SECURITY.md](SECURITY.md).
 
 ## Licence
 Copyright (C) 2026 Mohey Elbaz.
