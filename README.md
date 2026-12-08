@@ -80,6 +80,9 @@ shown in the GUI.
 ```sh
 freecadcmd tests/test_core.py
 ```
+Exit code 0 means all passed, 1 that a test failed, and 2 that the run crashed before it finished. The tests check the
+code in the checkout they run from, also when another copy is installed in FreeCAD's Mod folder.
+
 The tests assert measured volumes and boxes: face contact, a 0.1 mm penetration, two separate penetrations, a part
 wholly inside another, the tolerance boundary, curved contact, compound children, a forced boolean failure, App::Link
 and App::Part placements, and repeated runs.
