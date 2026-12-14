@@ -15,14 +15,17 @@ objects and, if you know it, the true overlap.
 ## Pull requests
 1. Fork the repository and create a branch from `main`.
 2. Keep the change focused: one fix or feature per pull request.
-3. Run the tests and make sure they pass:
+3. Run the tests and the linters, and make sure they pass:
    ```sh
    freecadcmd tests/test_core.py
+   FreeCAD tests/test_gui.py
+   ruff check . && bandit -c pyproject.toml -r freecad tools
    ```
 4. A change to the clash rule (what counts as a clash, the tolerance, how pieces are split or reported) needs a test in
    `tests/test_core.py` that asserts a measured value (a volume, a count or a box), not only "no exception".
-5. Match the style of the surrounding code. GUI code uses FreeCAD's `PySide` wrapper, and the add-on never changes
-   `sys.path`.
+5. Match the style of the surrounding code. GUI code uses FreeCAD's `PySide` wrapper with widgets from `QtWidgets`, and
+   the add-on never changes `sys.path`. Every change to a document is one undo step. User-facing text goes through
+   `translate()` or `QT_TRANSLATE_NOOP()`; refresh the `.ts` file with `lupdate` (see the README).
 6. Describe what changed and why in the pull request.
 
 ## Licence of contributions

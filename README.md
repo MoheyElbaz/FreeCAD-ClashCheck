@@ -20,7 +20,7 @@ the check.
 FreeCAD has no built-in interference check yet ([FreeCAD issue #28165](https://github.com/FreeCAD/FreeCAD/issues/28165)).
 
 ## Status
-Version 0.1.1. The tests run on every push with FreeCAD 1.0.2, 1.1.4 and 26.3 on Linux, and I use it with FreeCAD 1.1.3
+Version 0.2.0. The tests run on every push with FreeCAD 1.0.2, 1.1.4 and 26.3 on Linux, with and without the GUI, and I use it with FreeCAD 1.1.3
 on macOS. It needs FreeCAD 1.0 or later. Reports from other versions and platforms are welcome.
 
 ## Install
@@ -46,10 +46,13 @@ Switch to the **Clash Check** workbench. It has three commands:
 
 - **Check clashes** runs on the selected objects (two or more), or on every visible shape of the active document. If
   fewer than two shapes are visible (for example a file saved by a headless script, whose links open hidden), it
-  checks every shape object and says so in the report view. It adds a `ClashResults` group with one red solid per
-  penetration piece, dims the other parts, and opens a results table. Double-click a row to zoom to that clash.
-- **Clear clash results** removes the red solids and restores the parts.
-- **Export clash report** writes the last result as Markdown and CSV.
+  checks every shape object and says so. It adds a **Clash results** group with one red solid per penetration
+  piece, dims the checked parts, and opens a results table. Double-click a row to zoom to that clash.
+- **Clear clash results** removes the red solids and restores the parts' transparency, also after the file was saved
+  and reopened. It only ever deletes objects Clash Check made.
+- **Export clash report** writes the last result as Markdown and CSV (UTF-8), and asks before replacing a CSV file.
+
+A check and a Clear are each one undo step (**Edit → Undo**). A cancelled check leaves the document as it was.
 
 Part features, App::Links and App::Part containers are all supported, each in its global placement. A compound (for
 example an imported board with its components) is split into its children, and each child is reported as
@@ -75,19 +78,33 @@ CLASHCHECK_FILE=assembly.FCStd CLASHCHECK_OUT=report.md freecadcmd tools/check_f
 
 ## Performance
 Every pair of pieces whose bounding boxes touch goes through an exact boolean, so a large assembly takes a while:
-about 40 parts split into about 90 pieces take around three minutes on a laptop. A progress dialog with **Cancel** is
-shown in the GUI.
+about 40 parts split into about 90 pieces take around three minutes on a laptop. FreeCAD's progress bar shows how far
+it is; press **Esc** to cancel.
 
 ## Tests
 ```sh
-freecadcmd tests/test_core.py
+freecadcmd tests/test_core.py        # the clash rule, headless
+FreeCAD tests/test_gui.py            # the commands, in the GUI (on Linux without a display: xvfb-run -a FreeCAD ...)
 ```
 Exit code 0 means all passed, 1 that a test failed, and 2 that the run crashed before it finished. The tests check the
 code in the checkout they run from, also when another copy is installed in FreeCAD's Mod folder.
 
-The tests assert measured volumes and boxes: face contact, a 0.1 mm penetration, two separate penetrations, a part
+The core tests assert measured volumes and boxes: face contact, a 0.1 mm penetration, two separate penetrations, a part
 wholly inside another, the tolerance boundary, curved contact, compound children, a forced boolean failure, App::Link
-and App::Part placements, and repeated runs.
+and App::Part placements, repeated runs, parts that share a label, and a user's own group named `ClashResults`.
+The GUI tests cover undo, Clear, cancel, a failure part way through, save and reopen, closed documents, the results
+table and Export.
+
+`ruff` and `bandit` run in CI with the settings in `pyproject.toml`.
+
+## Translations
+The text of the workbench is translatable. `freecad/ClashCheck/resources/translations/ClashCheck.ts` holds the source
+strings; translations (`ClashCheck_<language>.qm`) go in the same folder. To refresh the `.ts` file after changing the
+text:
+
+```sh
+lupdate freecad/ClashCheck/*.py -ts freecad/ClashCheck/resources/translations/ClashCheck.ts
+```
 
 ## Contributing
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see
@@ -99,5 +116,5 @@ Copyright (C) 2026 Mohey Elbaz.
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
 License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
 version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
-warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text
-(SPDX: `GPL-3.0-or-later`).
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE-Code](LICENSE-Code) for the full text
+(SPDX: `GPL-3.0-or-later`). The icons are under the same licence: see [LICENSE-Assets](LICENSE-Assets).
