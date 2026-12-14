@@ -33,6 +33,7 @@ try:
     import freecad
     import FreeCADGui as Gui
     import Part
+    from PySide import QtCore, QtWidgets
 
     # test the code in this checkout, also when another copy is installed in FreeCAD's Mod folder
     _PKG_PARENT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "freecad")
@@ -99,7 +100,41 @@ def transparency(doc, name):
     return doc.getObject(name).ViewObject.Transparency
 
 
+class OtherTool:
+    """Another tool's task dialog (a sketch, a placement): Clash Check must never close or commit it."""
+
+    def __init__(self):
+        self.form = QtWidgets.QWidget()
+
+    def reject(self):
+        Gui.Control.closeDialog()
+        return True
+
+
+def answer_box(button):
+    """Click ``button`` on the message box that is about to open (the real QMessageBox, under PySide2 or 6)."""
+    def click():
+        box = QtWidgets.QApplication.activeModalWidget()
+        if isinstance(box, QtWidgets.QMessageBox):
+            box.button(button).click()
+        elif box is not None:
+            box.close()
+    QtCore.QTimer.singleShot(300, click)
+
+
+def real_message_boxes():
+    """The message box calls themselves, before they are replaced by stubs for the rest of the run."""
+    answer_box(QtWidgets.QMessageBox.Ok)
+    gui._tell("test message")
+    answer_box(QtWidgets.QMessageBox.Yes)
+    yes = gui._ask("test question")
+    answer_box(QtWidgets.QMessageBox.No)
+    no = gui._ask("test question")
+    expect("the real message box and question work (yes, no)", yes is True and no is False, (yes, no))
+
+
 def main():
+    real_message_boxes()
     gui._tell = TOLD.append
     gui._ask = lambda text: ASKED.append(text) or ANSWER[0]
 
@@ -246,6 +281,101 @@ def main():
     gui.export(doc)
     expect("too few shapes and nothing to export are told", len(TOLD) == 2, TOLD)
     App.closeDocument(doc.Name)
+
+    # 11a. another tool is editing: Check and Clear refuse, and never close or commit its edit
+    doc = assembly("gui_busy")
+    gui.run()
+    Gui.Control.closeDialog()                     # our panel closed by something other than its Close button
+    other = OtherTool()
+    Gui.Control.showDialog(other)
+    doc.openTransaction("Other tool's edit")
+    doc.getObject("C").Placement = App.Placement(V(0, 50, 0), App.Rotation())
+    TOLD.clear()
+    kept = (names(doc), doc.UndoCount)
+    r1 = gui.run()
+    gui.clear()
+    expect("Check and Clear refuse while another tool edits, and say so",
+           r1 is None and len(TOLD) == 2 and (names(doc), doc.UndoCount) == kept, (TOLD, names(doc)))
+    expect("the other tool's dialog is still open", Gui.Control.activeDialog() and not gui._PANEL)
+    doc.abortTransaction()
+    expect("the other tool's Cancel still undoes its edit", doc.getObject("C").Placement.Base == V(0, 0, 0),
+           doc.getObject("C").Placement.Base)
+    Gui.Control.closeDialog()
+    gui.clear()
+
+    # 11b. through the command, as from the toolbar: one undo step
+    Gui.activateWorkbench("ClashCheckWorkbench")
+    doc.clearUndos()
+    Gui.Selection.clearSelection()
+    Gui.runCommand("ClashCheck_Run")
+    expect("the Check command is one undo step", doc.UndoCount == 1 and len(results(doc)) == 2,
+           (doc.UndoNames, results(doc)))
+
+    # 11c. Export follows undo and redo
+    expect("Export has the result after a check", gui.last_result(doc) is not None)
+    doc.undo()
+    expect("after undoing the check Export has nothing", gui.last_result(doc) is None)
+    doc.redo()
+    expect("after redoing it Export has the result again", gui.last_result(doc) is not None)
+    gui.clear()
+    expect("after Clear Export has nothing", gui.last_result(doc) is None)
+    doc.undo()
+    expect("after undoing Clear Export has the result again", gui.last_result(doc) is not None)
+    gui.clear()
+
+    # 11d. the result group deleted by hand: Clear still restores the parts (this session remembers)
+    TOLD.clear()
+    gui.run()
+    for name in results(doc):
+        doc.removeObject(name)
+    expect("the parts are still dimmed", transparency(doc, "A") == 75)
+    gui.clear()
+    expect("Clear restores the parts after the group was deleted by hand",
+           (transparency(doc, "A"), transparency(doc, "B")) == (20, 40), (transparency(doc, "A"), transparency(doc, "B")))
+
+    # 11e. a copy of a red solid that the user keeps is not deleted by the next Clear
+    gui.run()
+    solid = [o for o in doc.Objects if core.is_result(o) and o.isDerivedFrom("Part::Feature")][0]
+    kept_copy = doc.copyObject(solid)
+    gui.clear()
+    expect("a kept copy of a red solid survives Clear", doc.getObject(kept_copy.Name) is not None and not
+           core.result_groups(doc), names(doc))
+    App.closeDocument(doc.Name)
+
+    # 11f. a file saved by Clash Check 0.1: its results are removed and its dimmed parts set back to opaque
+    doc = assembly("gui_legacy")
+    old = doc.addObject("App::DocumentObjectGroup", "ClashResults001")
+    core._mark_result(old)                           # 0.1 marked the group but kept no restore map
+    doc.getObject("A").ViewObject.Transparency = 75
+    doc.getObject("B").ViewObject.Transparency = 75
+    gui.clear()
+    expect("Clear removes 0.1 results and sets their dimmed parts back",
+           not core.result_groups(doc) and (transparency(doc, "A"), transparency(doc, "B")) == (0, 0),
+           (names(doc), transparency(doc, "A"), transparency(doc, "B")))
+    App.closeDocument(doc.Name)
+
+    # 11g. Escape: whatever FreeCAD's progress indicator raises on cancel becomes a cancelled check
+    for kind in (RuntimeError, App.Base.FreeCADAbort):
+        class Bar:
+            def start(self, *a):
+                pass
+
+            def next(self, *a, kind=kind):
+                raise kind("abort")
+
+            def stop(self):
+                pass
+
+        prog = gui._Progress()
+        prog.bar = Bar()
+        try:
+            prog(0, 3, "A x B")
+            got = None
+        except core.Cancelled:
+            got = "Cancelled"
+        except BaseException as ex:
+            got = type(ex).__name__
+        expect(f"a {kind.__name__} from the progress bar cancels the check", got == "Cancelled", got)
 
     # 11. the workbench loads and registers its commands
     Gui.activateWorkbench("ClashCheckWorkbench")

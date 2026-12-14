@@ -4,10 +4,12 @@
 """Clash Check GUI: commands, progress, red result solids and a results table.
 
 Every change to the document (Check, Clear) is one undo step. What Clear restores is kept in the document, on the
-result group, so it still works after the file is saved and reopened.
+result group, so it still works after the file is saved and reopened. Check and Clear never run while another tool
+is editing (another tool's task dialog is open, or an object is in edit mode): they would commit that tool's edit.
 """
 
 import os
+import uuid
 
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -20,8 +22,11 @@ QT_TRANSLATE_NOOP = App.Qt.QT_TRANSLATE_NOOP
 
 RED = (1.0, 0.0, 0.0)
 DIM = 75                # transparency of the checked parts while results are shown
-_LAST = {}              # doc name -> (doc, result): the last result of each open document, for Export
+_LAST = {}              # doc name -> (doc, {run id: result}): this session's results of each open document, for Export
+_DIMMED = {}            # doc name -> {object name: transparency before it was dimmed}: kept in case the user deletes
+                        # the result group (and its restore map) by hand
 _PANEL = []             # the results panel while it is open
+_KEEP_RUNS = 10
 
 
 def _status(text):
@@ -44,15 +49,41 @@ def _ask(text):
 
 
 def last_result(doc):
-    entry = _LAST.get(doc.Name) if doc is not None else None
-    return entry[1] if entry and entry[0] is doc else None
+    """The result shown by the document's current result group, if this session made it. Follows undo and redo:
+    the group that is in the document decides, not the last command that ran."""
+    if doc is None:
+        return None
+    entry = _LAST.get(doc.Name)
+    if not entry or entry[0] is not doc:
+        return None
+    groups = core.result_groups(doc, core.GROUP_NAME)
+    return entry[1].get(core.run_id(groups[-1])) if groups else None
+
+
+def _remember(doc, run, result):
+    entry = _LAST.get(doc.Name)
+    runs = entry[1] if entry and entry[0] is doc else {}
+    runs[run] = result
+    while len(runs) > _KEEP_RUNS:
+        runs.pop(next(iter(runs)))
+    _LAST[doc.Name] = (doc, runs)
+
+
+def _summary(result):
+    s = result.stats
+    text = translate("ClashCheck", "{} clash piece(s), {} error(s)").format(len(result.clashes), len(result.errors))
+    if result.cancelled:
+        text += translate("ClashCheck", " (CANCELLED: incomplete)")
+    return text + translate("ClashCheck", "; {} items, {} pieces, {} booleans, {:.1f} s; tolerance {} mm3").format(
+        s["items"], s["pieces"], s["booleans"], s["seconds"], result.tolerance)
 
 
 class _DocumentWatch:
-    """Drops a closed document's last result, so a new document that reuses the name never sees it."""
+    """Drops a closed document's results, so a new document that reuses the name never sees them."""
 
     def slotDeletedDocument(self, doc):
         _LAST.pop(doc.Name, None)
+        _DIMMED.pop(doc.Name, None)
 
 
 _WATCH = _DocumentWatch()
@@ -74,7 +105,7 @@ class _Progress:
             return
         try:
             self.bar.next(True)
-        except Exception as ex:         # the user cancelled
+        except (Exception, App.Base.FreeCADAbort) as ex:    # the user cancelled (FreeCADAbort is a BaseException)
             raise core.Cancelled() from ex
 
     def stop(self):
@@ -88,10 +119,12 @@ class ResultsPanel:
 
     def __init__(self, doc, result, made):
         self.doc = doc
+        self.closed = False
         self.form = QtWidgets.QWidget()
+        self.form.destroyed.connect(self._destroyed)
         self.form.setWindowTitle(translate("ClashCheck", "Clash Check results"))
         lay = QtWidgets.QVBoxLayout(self.form)
-        head = QtWidgets.QLabel(result.summary())
+        head = QtWidgets.QLabel(_summary(result))
         head.setWordWrap(True)
         if not result.ok:
             head.setStyleSheet("color: #b00000; font-weight: bold;")
@@ -117,6 +150,9 @@ class ResultsPanel:
         self.table.resizeColumnsToContents()
         self.table.cellDoubleClicked.connect(self.show_row)
         lay.addWidget(self.table)
+
+    def _destroyed(self, *_args):
+        self.closed = True
 
     def show_row(self, row, _col=0):
         name = self._rows.get(row)
@@ -154,11 +190,59 @@ def _transparency(obj):
     return None if vo is None or not hasattr(vo, "Transparency") else vo.Transparency
 
 
-def _restore(doc, restore):
+def _restore(doc, restore, only_dimmed=False):
     for name, value in restore.items():
         o = doc.getObject(name)
-        if o is not None and not core.is_result(o) and _transparency(o) is not None:
-            o.ViewObject.Transparency = value
+        if o is None or core.is_result(o) or _transparency(o) is None:
+            continue
+        if only_dimmed and _transparency(o) != DIM:
+            continue                    # changed since: not ours to set back
+        o.ViewObject.Transparency = value
+
+
+def _take_results(doc):
+    """Remove every result set and give the parts back their transparency: what each result group kept; for parts
+    whose group the user deleted, what this session remembers; for a file saved by Clash Check 0.1 (which kept
+    nothing), opaque."""
+    legacy = any(core.is_legacy(g) for g in core.result_groups(doc))
+    remembered = _DIMMED.pop(doc.Name, {})
+    kept = core.remove_result_objects(doc)
+    _restore(doc, kept)
+    _restore(doc, {k: v for k, v in remembered.items() if k not in kept}, only_dimmed=True)
+    if legacy:
+        old = {o.Name: 0 for o in doc.Objects if o.Name not in kept and o.Name not in remembered}
+        _restore(doc, old, only_dimmed=True)
+        App.Console.PrintMessage("Clash Check: results from Clash Check 0.1 removed; dimmed parts set back to opaque\n")
+
+
+def _dimmed_now(doc):
+    return any(_transparency(o) == DIM for o in (doc.getObject(n) for n in _DIMMED.get(doc.Name, {})) if o is not None)
+
+
+def _our_panel_open():
+    """True while this add-on's results panel is the open task dialog. A panel closed some other way than its own
+    Close button (e.g. by another tool) is forgotten here, so it is never mistaken for an open one."""
+    if not _PANEL:
+        return False
+    panel = _PANEL[0]
+    if not panel.closed and Gui.Control.activeDialog():
+        try:
+            content = Gui.Control.activeTaskDialog().getDialogContent()
+        except Exception:               # a FreeCAD without it: the panel's destroyed signal decides
+            return True
+        if any(w is panel.form or w.isAncestorOf(panel.form) for w in content):   # FreeCAD wraps the form
+            return True
+    _PANEL.clear()
+    return False
+
+
+def _busy(doc):
+    """Another tool is editing: its task dialog is open, or an object is in edit mode. Our undo step would commit
+    that tool's open transaction, and its Cancel could no longer undo its edit."""
+    if Gui.Control.activeDialog() and not _our_panel_open():
+        return True
+    gdoc = Gui.getDocument(doc.Name) if doc is not None else None
+    return gdoc is not None and gdoc.getInEdit() is not None
 
 
 def _undo_step(doc, name, change):
@@ -178,6 +262,9 @@ def run(objects=None, tolerance=core.DEFAULT_TOLERANCE, dim_others=True):
     if doc is None:
         _tell(translate("ClashCheck", "There is no active document."))
         return None
+    if _busy(doc):
+        _tell(translate("ClashCheck", "Another tool is editing the document. Finish or cancel it, then check again."))
+        return None
     items = core.collect(objects=objects, doc=doc)
     if len(items) < 2:
         # a document saved without its GUI state (e.g. by a headless script) opens with its objects hidden:
@@ -185,6 +272,7 @@ def run(objects=None, tolerance=core.DEFAULT_TOLERANCE, dim_others=True):
         items = core.collect(objects=objects, doc=doc, visible_only=False)
         if len(items) >= 2:
             App.Console.PrintWarning("Clash Check: fewer than two visible shapes; checking all shape objects\n")
+            _status(translate("ClashCheck", "Fewer than two visible shapes: checking all shape objects"))
     if len(items) < 2:
         _tell(translate("ClashCheck", "Select two or more shape objects, or open a document that has them."))
         return None
@@ -199,17 +287,24 @@ def run(objects=None, tolerance=core.DEFAULT_TOLERANCE, dim_others=True):
         _status(translate("ClashCheck", "Clash check cancelled; the document was not changed"))
         return result
 
+    run_id = uuid.uuid4().hex
+
     def change():
-        _restore(doc, core.remove_result_objects(doc))
+        _take_results(doc)
         dimmed = [it.source for it in items if it.source is not None and _transparency(it.source) is not None]
         before = {o.Name: _transparency(o) for o in dimmed} if dim_others and result.clashes else {}
-        grp, made = core.make_result_objects(doc, result, restore=before)
-        for o in made:
+        grp, made = core.make_result_objects(doc, result, restore=before, run=run_id)
+        grp.Label = translate("ClashCheck", "Clash results ({} clash, {} error)").format(len(result.clashes),
+                                                                                       len(result.errors))
+        for k, (o, c) in enumerate(zip(made, result.clashes), 1):
+            o.Label = translate("ClashCheck", "Clash {}: {} x {} {:.3f} mm3").format(k, c.piece_a, c.piece_b, c.volume)
             vo = o.ViewObject
             if vo is not None:
                 vo.ShapeColor = RED
                 vo.LineColor = RED
                 vo.Transparency = 0
+        if before:
+            _DIMMED[doc.Name] = dict(before)
         for name in before:
             o = doc.getObject(name)
             try:
@@ -219,11 +314,11 @@ def run(objects=None, tolerance=core.DEFAULT_TOLERANCE, dim_others=True):
         return grp, made
 
     grp, made = _undo_step(doc, translate("ClashCheck", "Check clashes"), change)
-    _LAST[doc.Name] = (doc, result)
+    _remember(doc, run_id, result)
     App.Console.PrintMessage(f"Clash Check: {result.summary()}\n")
     for a, b, m in result.errors:
         App.Console.PrintError(f"Clash Check ERROR (not tested): {a} x {b}: {m}\n")
-    _status(result.summary())
+    _status(_summary(result))
     _show_panel(ResultsPanel(doc, result, made))
     return result
 
@@ -232,7 +327,7 @@ def _show_panel(panel):
     """A new run replaces this add-on's own open results panel; another tool's open task dialog (a sketch, a
     placement) is never closed for it: the results then stay in the report view and the result group."""
     if Gui.Control.activeDialog():
-        if not _PANEL:
+        if not _our_panel_open():
             _status(translate("ClashCheck", "Another task dialog is open; the results are in the Clash results group"))
             return
         _PANEL.clear()
@@ -245,17 +340,19 @@ def clear(doc=None):
     doc = doc or App.ActiveDocument
     if doc is None:
         return
-    _LAST.pop(doc.Name, None)
-    if not [o for o in doc.Objects if core.is_result(o)]:
+    if not core.result_groups(doc) and not _dimmed_now(doc):
         _status(translate("ClashCheck", "There are no clash results to clear"))
+        return
+    if _busy(doc):
+        _tell(translate("ClashCheck", "Another tool is editing the document. Finish or cancel it, then clear again."))
         return
 
     def change():
-        _restore(doc, core.remove_result_objects(doc))
+        _take_results(doc)
         doc.recompute()
 
     _undo_step(doc, translate("ClashCheck", "Clear clash results"), change)
-    if _PANEL:
+    if _our_panel_open():
         _PANEL.clear()
         Gui.Control.closeDialog()
     _status(translate("ClashCheck", "Clash results cleared"))
