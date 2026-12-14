@@ -100,13 +100,21 @@ loads from a real Mod folder.
 `ruff` and `bandit` run in CI with the settings in `pyproject.toml`.
 
 ## Translations
-The text of the workbench is translatable. `freecad/ClashCheck/resources/translations/ClashCheck.ts` holds the source
-strings; translations (`ClashCheck_<language>.qm`) go in the same folder. To refresh the `.ts` file after changing the
-text:
+The workbench is available in English and Arabic: it follows FreeCAD's language setting.
+`freecad/ClashCheck/resources/translations/ClashCheck.ts` holds the source strings. To add a language, copy it to
+`ClashCheck_<code>.ts` (for example `ClashCheck_de.ts`), translate it (Qt Linguist works), and compile it next to it:
 
 ```sh
-lupdate freecad/ClashCheck/*.py -ts freecad/ClashCheck/resources/translations/ClashCheck.ts
+lrelease freecad/ClashCheck/resources/translations/ClashCheck_de.ts
 ```
+
+After changing the text in the code, refresh the template and every language file, then compile again:
+
+```sh
+lupdate freecad/ClashCheck/*.py -no-obsolete -ts freecad/ClashCheck/resources/translations/*.ts
+```
+
+The GUI tests fail when a language file misses a string or its `.qm` file is out of date.
 
 ## Contributing
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see

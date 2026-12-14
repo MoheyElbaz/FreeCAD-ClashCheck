@@ -30,7 +30,7 @@ Fixes from the FreeCAD Addon Index review ([FreeCAD/Addons#233](https://github.c
 - Messages that need the user (no document, too few shapes, nothing to export) open a message box; the rest go to the
   status bar.
 - The workbench text is translatable, including the summary and the names of the result objects, with a `.ts`
-  template in `resources/translations`. No translations exist yet.
+  template in `resources/translations`, and an Arabic translation.
 - The commands have a `CmdType`, the icons are found on FreeCAD's icon path, and widgets come from `QtWidgets`.
 - `package.xml`: no `<subdirectory>`, a `<pythonmin>`, and the licence in `LICENSE-Code`, with `LICENSE-Assets` for
   the icons (same licence).
