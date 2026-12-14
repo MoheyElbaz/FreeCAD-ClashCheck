@@ -377,6 +377,62 @@ def main():
             got = type(ex).__name__
         expect(f"a {kind.__name__} from the progress bar cancels the check", got == "Cancelled", got)
 
+    # 11h. an object in edit mode is another tool editing too, also when that tool opens no task dialog
+    # (FreeCAD's own edit modes all open one; a scripted feature's need not)
+    class EditsWithoutDialog:
+        def __init__(self, vobj):
+            vobj.Proxy = self
+
+        def setEdit(self, vobj, mode=0):
+            return True
+
+        def unsetEdit(self, vobj, mode=0):
+            return True
+
+    doc = assembly("gui_edit")
+    feature = doc.addObject("App::FeaturePython", "Scripted")
+    EditsWithoutDialog(feature.ViewObject)
+    TOLD.clear()
+    gdoc = Gui.getDocument(doc.Name)
+    gdoc.setEdit(feature, 0)
+    situation = (gdoc.getInEdit() is not None, bool(Gui.Control.activeDialog()))
+    r = gui.run()
+    gdoc.resetEdit()
+    expect("Check refuses while an object is in edit mode with no task dialog", situation == (True, False) and
+           r is None and len(TOLD) == 1 and not results(doc), (situation, TOLD, results(doc)))
+    App.closeDocument(doc.Name)
+
+    # 11i. translations: every language file has every current string, its .qm matches it, and FreeCAD uses it
+    import glob
+    import xml.etree.ElementTree as ET
+    folder = os.path.join(_PKG_PARENT, "ClashCheck", "resources", "translations")
+
+    def messages(path):
+        root = ET.parse(path).getroot()
+        return {(c.find("name").text, m.find("source").text): m.find("translation")
+                for c in root.iter("context") for m in c.iter("message")}
+
+    template = set(messages(os.path.join(folder, "ClashCheck.ts")))
+    languages = sorted(glob.glob(os.path.join(folder, "ClashCheck_*.ts")))
+    expect("there is at least one translation", bool(languages), languages)
+    for ts in languages:
+        lang = os.path.basename(ts)[len("ClashCheck_"):-len(".ts")]
+        msgs = messages(ts)
+        done = {k for k, tr in msgs.items() if tr.text and tr.get("type") not in ("unfinished", "obsolete", "vanished")}
+        expect(f"{lang}: every current string is translated", template <= done, sorted(template - done)[:5])
+        qt = QtCore.QTranslator()
+        loaded = qt.load(ts[:-3] + ".qm")
+        wrong = [k for k in template if k in msgs and qt.translate(k[0], k[1]) != msgs[k].text]
+        expect(f"{lang}: the .qm file matches the .ts file (run lrelease)", loaded and not wrong, wrong[:3])
+
+    if hasattr(Gui, "setLocale"):
+        before = App.Qt.translate("ClashCheck_Run", "Check clashes")
+        Gui.setLocale("ar")
+        arabic = App.Qt.translate("ClashCheck_Run", "Check clashes")
+        Gui.setLocale("en")
+        expect("FreeCAD shows the Arabic text when the language is Arabic",
+               before == "Check clashes" and arabic == "افحص التداخل", (before, arabic))
+
     # 11. the workbench loads and registers its commands
     Gui.activateWorkbench("ClashCheckWorkbench")
     expect("the workbench registers its three commands", all(c in Gui.listCommands() for c in gui.COMMANDS),
