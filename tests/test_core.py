@@ -172,9 +172,20 @@ def main():
         o = doc.addObject("Part::Feature", name)
         o.Shape = box(x, 0, 0)
         o.Label = "Bolt"
+    nut = doc.addObject("Part::Feature", "Nut")
+    nut.Shape = box(12, 0, 0)                          # into Bolt001 (x 5..15) only
     doc.recompute()
-    labels = sorted(i.label for i in core.collect(doc=doc))
-    expect("duplicate labels get the object name", labels == ["Bolt (Bolt)", "Bolt (Bolt001)"], labels)
+    items = core.collect(doc=doc)
+    labels = sorted(i.label for i in items)
+    expect("duplicate labels get the object name", labels == ["Bolt (Bolt)", "Bolt (Bolt001)", "Nut"], labels)
+    r = core.check(items, pairs={("Bolt", "Nut")})
+    expect("pairs given by the shared label test every item with it",
+           [(c.a, c.b) for c in r.clashes] == [("Bolt (Bolt001)", "Nut")] and not r.errors, r.summary())
+    md = core.report_markdown(r, notes={("Nut", "Bolt"): "press fit"})
+    expect("a note given by the shared label is shown", "press fit" in md)
+    r = core.check(items, pairs={("Bolt", "Washer")})
+    expect("a pair that matches no items is an error, never a pass",
+           not r.ok and r.errors == [("Bolt", "Washer", "no such pair of items: not tested")], r.errors)
     App.closeDocument(doc.Name)
     prefs.SetBool("DuplicateLabels", allowed)
 
@@ -206,6 +217,21 @@ def main():
            not [o for o in doc.Objects if core.is_result(o)] and {o.Name for o in doc.Objects} == {"A", "B", "ClashResults", "Keep"},
            [o.Name for o in doc.Objects])
     expect("removing results gives back what to restore", restore == {}, restore)
+
+    # 13b. named result sets: the old positional call works, and one set never replaces another
+    g1, m1 = core.make_result_objects(doc, r, "Run1")
+    g2, m2 = core.make_result_objects(doc, r, "Run2")
+    expect("make_result_objects(doc, result, name) still works, and both sets are kept",
+           len(core.result_groups(doc)) == 2 and len(core.result_groups(doc, "Run1")) == 1, [o.Name for o in doc.Objects])
+    core.make_result_objects(doc, r, "Run1")
+    expect("a new Run1 replaces only Run1", len(core.result_groups(doc, "Run1")) == 1 and
+           len(core.result_groups(doc, "Run2")) == 1 and doc.getObject(g2.Name) is g2, [o.Name for o in doc.Objects])
+
+    # 13c. a copy of a result solid that the user keeps outside the group is not deleted
+    kept = doc.copyObject(m2[0])
+    core.remove_result_objects(doc)
+    expect("a copied result solid outside the group survives", doc.getObject(kept.Name) is not None and
+           not core.result_groups(doc), [o.Name for o in doc.Objects])
     App.closeDocument(doc.Name)
 
     # 14. reports are written as UTF-8, CSV with one line ending per row
@@ -219,6 +245,21 @@ def main():
     with open(csv_out, "rb") as fh:
         csv_bytes = fh.read()
     expect("the markdown report is UTF-8", "Gehäuse ✓".encode() in md_bytes and "ナット".encode() in md_bytes)
+    calls = []
+    real_open = open
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real_open(*args, **kwargs)
+
+    core.open = spy                     # the module's own name: what write_reports opens files with
+    try:
+        core.write_reports(r, md_path)
+    finally:
+        del core.open
+    expect("write_reports asks for UTF-8 and no newline translation (else Windows writes \\r\\r\\n)",
+           len(calls) == 2 and calls[0].get("encoding") == "utf-8" and calls[1].get("encoding") == "utf-8"
+           and calls[1].get("newline") == "", calls)
     expect("the CSV has no doubled line endings", b"\r\r\n" not in csv_bytes and csv_bytes.count(b"\r\n") == 2, csv_bytes[:80])
 
 

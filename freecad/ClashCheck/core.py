@@ -36,6 +36,8 @@ import Part
 DEFAULT_TOLERANCE = 1e-4        # mm3: solid penetration below this is boolean noise
 RESULT_MARK = "ClashCheckResult"    # property on every object make_result_objects adds
 RESTORE = "ClashCheckRestore"       # property on the result group: {object name: transparency before the run}
+RUN = "ClashCheckRun"               # property on the result group: an id for the run that made it
+SET = "ClashCheckSet"               # property on the result group: the group name it was made with
 GROUP_NAME = "ClashResults"
 
 
@@ -46,8 +48,9 @@ class Cancelled(Exception):
 class Item:
     """One object under test: a label, its shape in the global frame, and its pieces (label, shape)."""
 
-    def __init__(self, label, shape, pieces, source=None):
-        self.label = label
+    def __init__(self, label, shape, pieces, source=None, name=None):
+        self.label = label              # unique among the items collect returns
+        self.name = name or label       # the label it was given (several items may share it)
         self.shape = shape
         self.pieces = pieces
         self.source = source            # the document object, when there is one
@@ -187,7 +190,7 @@ def collect(objects=None, doc=None, split_compounds=True, visible_only=True):
     items = []
     for o, shape in found:
         label = o.Label if count[o.Label] == 1 else f"{o.Label} ({o.Name})"
-        items.append(Item(label, shape, pieces_of(label, shape, split_compounds), source=o))
+        items.append(Item(label, shape, pieces_of(label, shape, split_compounds), source=o, name=o.Label))
     return items
 
 
@@ -244,8 +247,10 @@ def penetrations(a, b, tolerance=DEFAULT_TOLERANCE):
 
 def check(items, tolerance=DEFAULT_TOLERANCE, pairs=None, progress=None):
     """Test every pair of items (or only ``pairs``: a set of (label_a, label_b)) piece by piece.
-    Labels are only names: two items may share one. Then ``pairs`` takes every item with that label (it tests more,
-    never less), and the work is keyed by item and piece position, never by label.
+    Labels are only names: two items may share one. A name in ``pairs`` matches an item by its label or by the name
+    it was given (``collect`` adds the object name to a shared label), so it takes every item with that name: it tests
+    more, never less. A pair that matches no two items is an error, never a pass. The work is keyed by item and piece
+    position, never by label.
     ``progress(done, total, text)`` may raise Cancelled to stop. Returns a Result."""
     t0 = time.time()
     res = Result(tolerance)
@@ -253,8 +258,20 @@ def check(items, tolerance=DEFAULT_TOLERANCE, pairs=None, progress=None):
     res.stats["pieces"] = sum(len(it.pieces) for it in items)
     res.no_solid = sorted(lab for it in items for lab, s in it.pieces if not s.Solids)
     faces = {}                      # (item index, piece index) -> face boxes
-    todo = [(i, j) for i in range(len(items)) for j in range(i + 1, len(items))
-            if (pairs is None or (items[i].label, items[j].label) in pairs or (items[j].label, items[i].label) in pairs)]
+    if pairs is None:
+        todo = [(i, j) for i in range(len(items)) for j in range(i + 1, len(items))]
+    else:
+        todo, matched = [], set()
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                names_i = {items[i].label, getattr(items[i], "name", items[i].label)}
+                names_j = {items[j].label, getattr(items[j], "name", items[j].label)}
+                hit = {(a, b) for a, b in pairs if (a in names_i and b in names_j) or (a in names_j and b in names_i)}
+                if hit:
+                    todo.append((i, j))
+                    matched |= hit
+        for a, b in sorted(set(pairs) - matched):
+            res.errors.append((a, b, "no such pair of items: not tested"))
     try:
         for n, (i, j) in enumerate(todo):
             A, B = items[i], items[j]
@@ -283,7 +300,9 @@ def check(items, tolerance=DEFAULT_TOLERANCE, pairs=None, progress=None):
                         res.errors.append((la, lb, f"{type(ex).__name__}: {str(ex)[:120]}"))
                         continue
                     for v, box, solid in found:
-                        res.clashes.append(Clash(A.label, B.label, la, lb, v, box, solid))
+                        c = Clash(A.label, B.label, la, lb, v, box, solid)
+                        c.name_a, c.name_b = getattr(A, "name", A.label), getattr(B, "name", B.label)
+                        res.clashes.append(c)
         if progress:
             progress(len(todo), len(todo), "done")
     except Cancelled:
@@ -296,7 +315,8 @@ def check(items, tolerance=DEFAULT_TOLERANCE, pairs=None, progress=None):
 # ---------------------------------------------------------------- reports
 
 def report_markdown(result, notes=None):
-    """One line per penetration piece. ``notes``: optional {(a, b): text} shown beside a clash (never excusing it)."""
+    """One line per penetration piece. ``notes``: optional {(a, b): text} shown beside a clash (never excusing it),
+    keyed by item labels or by the names the items were given."""
     notes = notes or {}
     lines = ["# Clash check", "", f"Rule: a clash is solid penetration above {result.tolerance} mm3 (the solids of "
              "a.common(b)); nominal face contact has zero volume and is not a clash.", "",
@@ -306,7 +326,8 @@ def report_markdown(result, notes=None):
     lines += ["## Clashes", "", "| # | A | B | volume mm3 | centre (x, y, z) | box x / y / z | note |", "|---|---|---|---|---|---|---|"]
     for k, c in enumerate(sorted(result.clashes, key=lambda c: (c.a, c.b, c.box)), 1):
         b, (cx, cy, cz) = c.box, c.centre
-        note = notes.get((c.a, c.b)) or notes.get((c.b, c.a)) or ""
+        na, nb = getattr(c, "name_a", c.a), getattr(c, "name_b", c.b)
+        note = (notes.get((c.a, c.b)) or notes.get((c.b, c.a)) or notes.get((na, nb)) or notes.get((nb, na)) or "")
         lines.append(f"| {k} | {c.piece_a} | {c.piece_b} | {c.volume:.4f} | ({cx:.2f}, {cy:.2f}, {cz:.2f}) | "
                      f"{b[0]:.2f}..{b[1]:.2f} / {b[2]:.2f}..{b[3]:.2f} / {b[4]:.2f}..{b[5]:.2f} | {note} |")
     if not result.clashes:
@@ -362,32 +383,55 @@ def restore_map(group):
     return out
 
 
-def result_groups(doc):
-    """The result groups make_result_objects added to ``doc`` (found by their mark, never by name)."""
-    return [o for o in doc.Objects if is_result(o) and o.isDerivedFrom("App::DocumentObjectGroup")]
+def is_legacy(group):
+    """A result group saved by Clash Check 0.1, which kept no restore map."""
+    return is_result(group) and not hasattr(group, RESTORE)
 
 
-def remove_result_objects(doc):
-    """Delete every object Clash Check added to ``doc``, and nothing else: a user's object in a result group is
-    only taken out of it. Returns the merged restore map of the removed groups."""
+def run_id(group):
+    return getattr(group, RUN, "")
+
+
+def result_groups(doc, group_name=None):
+    """The result groups make_result_objects added to ``doc`` (found by their mark, never by their name), or only
+    those made with ``group_name``."""
+    out = []
+    for o in doc.Objects:
+        if is_result(o) and o.isDerivedFrom("App::DocumentObjectGroup"):
+            if group_name is None or getattr(o, SET, GROUP_NAME) == group_name:
+                out.append(o)
+    return out
+
+
+def remove_result_objects(doc, group_name=None):
+    """Delete the result groups (all, or those made with ``group_name``) and the result solids in them, and nothing
+    else: a user's object in a result group is only taken out of it, and a copy of a result solid that the user keeps
+    elsewhere stays. Returns the merged restore map of the removed groups."""
     restore = {}
-    for grp in result_groups(doc):
+    for grp in result_groups(doc, group_name):
         restore.update(restore_map(grp))
-    for o in [o for o in doc.Objects if is_result(o)]:
-        if doc.getObject(o.Name) is not None:
-            doc.removeObject(o.Name)
+        for o in list(grp.Group):
+            if is_result(o) and doc.getObject(o.Name) is not None:
+                doc.removeObject(o.Name)
+        if doc.getObject(grp.Name) is not None:
+            doc.removeObject(grp.Name)
     return restore
 
 
-def make_result_objects(doc, result, restore=None, group_name=GROUP_NAME):
-    """Replace the earlier results in ``doc`` with one Part::Feature per penetration piece, in a new group.
-    ``restore`` ({object name: transparency}) is kept on the group, so Clear can restore it after a save and reopen.
-    An object of the user's that has the group's name is never touched: FreeCAD gives the new group another name."""
-    remove_result_objects(doc)
+def make_result_objects(doc, result, group_name=GROUP_NAME, *, restore=None, run=None):
+    """Replace the results made earlier with ``group_name`` by one Part::Feature per penetration piece, in a new
+    group. ``restore`` ({object name: transparency}) is kept on the group, so Clear can restore it after a save and
+    reopen; ``run`` is an id for this run. An object of the user's that has the group's name is never touched:
+    FreeCAD gives the new group another name."""
+    remove_result_objects(doc, group_name)
     grp = doc.addObject("App::DocumentObjectGroup", group_name)
     _mark_result(grp)
     grp.addProperty("App::PropertyMap", RESTORE, "Clash Check", "Transparency of the checked parts before the run")
     setattr(grp, RESTORE, {name: str(int(v)) for name, v in (restore or {}).items()})
+    grp.addProperty("App::PropertyString", RUN, "Clash Check", "The run that made these results")
+    setattr(grp, RUN, run or "")
+    grp.addProperty("App::PropertyString", SET, "Clash Check", "The group name these results were made with")
+    setattr(grp, SET, group_name)
     grp.Label = f"Clash results ({len(result.clashes)} clash, {len(result.errors)} error)"
     made = []
     for k, c in enumerate(result.clashes, 1):
