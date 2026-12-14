@@ -27,6 +27,7 @@ Use
 
 import csv
 import io
+import os
 import time
 
 import FreeCAD as App
@@ -34,6 +35,8 @@ import Part
 
 DEFAULT_TOLERANCE = 1e-4        # mm3: solid penetration below this is boolean noise
 RESULT_MARK = "ClashCheckResult"    # property on every object make_result_objects adds
+RESTORE = "ClashCheckRestore"       # property on the result group: {object name: transparency before the run}
+GROUP_NAME = "ClashResults"
 
 
 class Cancelled(Exception):
@@ -167,7 +170,7 @@ def collect(objects=None, doc=None, split_compounds=True, visible_only=True):
 
     for o in objects:
         add(o)
-    items = []
+    found = []
     for o in expanded:
         if is_result(o):            # an earlier run's red solids are never parts (they would clash with everything)
             continue
@@ -176,7 +179,15 @@ def collect(objects=None, doc=None, split_compounds=True, visible_only=True):
         shape = global_shape(o)
         if shape.isNull() or not (shape.Solids or shape.Faces):
             continue
-        items.append(Item(o.Label, shape, pieces_of(o.Label, shape, split_compounds), source=o))
+        found.append((o, shape))
+    # labels need not be unique (FreeCAD can allow duplicates): add the object name so the report tells them apart
+    count = {}
+    for o, _ in found:
+        count[o.Label] = count.get(o.Label, 0) + 1
+    items = []
+    for o, shape in found:
+        label = o.Label if count[o.Label] == 1 else f"{o.Label} ({o.Name})"
+        items.append(Item(label, shape, pieces_of(label, shape, split_compounds), source=o))
     return items
 
 
@@ -233,13 +244,15 @@ def penetrations(a, b, tolerance=DEFAULT_TOLERANCE):
 
 def check(items, tolerance=DEFAULT_TOLERANCE, pairs=None, progress=None):
     """Test every pair of items (or only ``pairs``: a set of (label_a, label_b)) piece by piece.
+    Labels are only names: two items may share one. Then ``pairs`` takes every item with that label (it tests more,
+    never less), and the work is keyed by item and piece position, never by label.
     ``progress(done, total, text)`` may raise Cancelled to stop. Returns a Result."""
     t0 = time.time()
     res = Result(tolerance)
     res.stats["items"] = len(items)
     res.stats["pieces"] = sum(len(it.pieces) for it in items)
     res.no_solid = sorted(lab for it in items for lab, s in it.pieces if not s.Solids)
-    faces = {}
+    faces = {}                      # (item index, piece index) -> face boxes
     todo = [(i, j) for i in range(len(items)) for j in range(i + 1, len(items))
             if (pairs is None or (items[i].label, items[j].label) in pairs or (items[j].label, items[i].label) in pairs)]
     try:
@@ -249,16 +262,16 @@ def check(items, tolerance=DEFAULT_TOLERANCE, pairs=None, progress=None):
                 progress(n, len(todo), f"{A.label} x {B.label}")
             if not _touch(A.shape.BoundBox, B.shape.BoundBox):
                 continue
-            for la, pa in A.pieces:
-                for lb, pb in B.pieces:
+            for ka, (la, pa) in enumerate(A.pieces):
+                for kb, (lb, pb) in enumerate(B.pieces):
                     if not _touch(pa.BoundBox, pb.BoundBox):
                         continue
                     res.stats["piece_pairs"] += 1
-                    if la not in faces:
-                        faces[la] = [f.BoundBox for f in pa.Faces]
-                    if lb not in faces:
-                        faces[lb] = [f.BoundBox for f in pb.Faces]
-                    if not _may_overlap(pa, faces[la], pb, faces[lb]):
+                    if (i, ka) not in faces:
+                        faces[(i, ka)] = [f.BoundBox for f in pa.Faces]
+                    if (j, kb) not in faces:
+                        faces[(j, kb)] = [f.BoundBox for f in pb.Faces]
+                    if not _may_overlap(pa, faces[(i, ka)], pb, faces[(j, kb)]):
                         res.stats["broad_phase_cleared"] += 1
                         continue
                     if not pa.Solids or not pb.Solids:
@@ -304,6 +317,17 @@ def report_markdown(result, notes=None):
     return "\n".join(lines) + "\n"
 
 
+def write_reports(result, md_path, csv_path=None):
+    """Write the markdown report to ``md_path`` and the CSV beside it (same name, .csv), both UTF-8.
+    Returns (md_path, csv_path)."""
+    csv_path = csv_path or os.path.splitext(md_path)[0] + ".csv"
+    with open(md_path, "w", encoding="utf-8") as fh:
+        fh.write(report_markdown(result))
+    with open(csv_path, "w", encoding="utf-8", newline="") as fh:      # the csv module writes its own \r\n
+        fh.write(report_csv(result))
+    return md_path, csv_path
+
+
 def report_csv(result):
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -327,15 +351,43 @@ def is_result(o):
     return bool(getattr(o, RESULT_MARK, False))
 
 
-def make_result_objects(doc, result, group_name="ClashResults"):
-    """Add one Part::Feature per penetration piece to ``doc`` in a group (replacing an earlier group of that name)."""
-    old = doc.getObject(group_name)
-    if old is not None:
-        for o in list(old.Group):
+def restore_map(group):
+    """What a result group restores on Clear: {object name: transparency before the run}."""
+    out = {}
+    for name, value in dict(getattr(group, RESTORE, {}) or {}).items():
+        try:
+            out[name] = int(value)
+        except ValueError:
+            pass
+    return out
+
+
+def result_groups(doc):
+    """The result groups make_result_objects added to ``doc`` (found by their mark, never by name)."""
+    return [o for o in doc.Objects if is_result(o) and o.isDerivedFrom("App::DocumentObjectGroup")]
+
+
+def remove_result_objects(doc):
+    """Delete every object Clash Check added to ``doc``, and nothing else: a user's object in a result group is
+    only taken out of it. Returns the merged restore map of the removed groups."""
+    restore = {}
+    for grp in result_groups(doc):
+        restore.update(restore_map(grp))
+    for o in [o for o in doc.Objects if is_result(o)]:
+        if doc.getObject(o.Name) is not None:
             doc.removeObject(o.Name)
-        doc.removeObject(old.Name)
+    return restore
+
+
+def make_result_objects(doc, result, restore=None, group_name=GROUP_NAME):
+    """Replace the earlier results in ``doc`` with one Part::Feature per penetration piece, in a new group.
+    ``restore`` ({object name: transparency}) is kept on the group, so Clear can restore it after a save and reopen.
+    An object of the user's that has the group's name is never touched: FreeCAD gives the new group another name."""
+    remove_result_objects(doc)
     grp = doc.addObject("App::DocumentObjectGroup", group_name)
     _mark_result(grp)
+    grp.addProperty("App::PropertyMap", RESTORE, "Clash Check", "Transparency of the checked parts before the run")
+    setattr(grp, RESTORE, {name: str(int(v)) for name, v in (restore or {}).items()})
     grp.Label = f"Clash results ({len(result.clashes)} clash, {len(result.errors)} error)"
     made = []
     for k, c in enumerate(result.clashes, 1):

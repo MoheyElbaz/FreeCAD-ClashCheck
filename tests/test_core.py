@@ -7,7 +7,6 @@ Headless tests for clashcheck.core. Run:
 Exit code 0 = all passed, 1 = a test failed, 2 = the run crashed before it finished.
 Each test asserts measured values (counts, volumes, boxes), not just "no exception".
 """
-import math
 import os
 import sys
 import traceback
@@ -24,8 +23,8 @@ def crashed():
 
 try:
     import FreeCAD as App
-    import Part
     import freecad
+    import Part
 
     # test the code in this checkout, also when another copy is installed in FreeCAD's Mod folder:
     # FreeCAD imports freecad.ClashCheck from there at startup, so drop it and put this checkout first
@@ -154,6 +153,73 @@ def main():
     # 10. reports carry every piece
     md = core.report_markdown(run([("U", u), ("Lid", lid)]))
     expect("the markdown lists both leg clashes", md.count("| U | Lid |") == 2, md[:200])
+
+    # 11. labels are not identities: two items may share a label, and the face cache must not mix them up.
+    # The first "P" (at the origin) fills the cache; the second "P" and a third "P" penetrate each other far away.
+    # Their corners are outside each other, so only their own faces can show the overlap.
+    r = run([("P", box(0, 0, 0)), ("Q", box(5, 0, 0)),
+             ("P", box(100, 100, 100)), ("P", box(95, 101, 101, 10, 8, 8))])
+    far = [c for c in r.clashes if c.box[0] >= 90]
+    expect("a clash between items that share a label is found", len(far) == 1 and abs(far[0].volume - 5 * 8 * 8) < 1e-6,
+           r.summary())
+
+    # 12. collect gives duplicate labels apart, so the report says which object is which
+    prefs = App.ParamGet("User parameter:BaseApp/Preferences/Document")
+    allowed = prefs.GetBool("DuplicateLabels", False)
+    prefs.SetBool("DuplicateLabels", True)            # FreeCAD's "allow duplicate object labels" preference
+    doc = App.newDocument("clashcheck_labels")
+    for name, x in (("Bolt", 0), ("Bolt001", 5)):
+        o = doc.addObject("Part::Feature", name)
+        o.Shape = box(x, 0, 0)
+        o.Label = "Bolt"
+    doc.recompute()
+    labels = sorted(i.label for i in core.collect(doc=doc))
+    expect("duplicate labels get the object name", labels == ["Bolt (Bolt)", "Bolt (Bolt001)"], labels)
+    App.closeDocument(doc.Name)
+    prefs.SetBool("DuplicateLabels", allowed)
+
+    # 13. a user's own group named ClashResults, and what is in it, is never deleted
+    doc = App.newDocument("clashcheck_group")
+    a = doc.addObject("Part::Feature", "A")
+    a.Shape = box(0, 0, 0)
+    b = doc.addObject("Part::Feature", "B")
+    b.Shape = box(5, 0, 0)
+    mine = doc.addObject("App::DocumentObjectGroup", "ClashResults")
+    keep = doc.addObject("Part::Feature", "Keep")
+    keep.Shape = box(50, 0, 0, 1, 1, 1)
+    mine.addObject(keep)
+    doc.recompute()
+    r = core.check([i for i in core.collect(doc=doc) if i.label in ("A", "B")])
+    grp, made = core.make_result_objects(doc, r, restore={"A": 20})
+    expect("the user's group and its part survive a run",
+           doc.getObject("ClashResults") is not None and doc.getObject("Keep") is not None and grp.Name != "ClashResults",
+           [o.Name for o in doc.Objects])
+    expect("the result group keeps what to restore", core.restore_map(grp) == {"A": 20}, core.restore_map(grp))
+    grp2, made2 = core.make_result_objects(doc, r)
+    expect("a second run replaces only the earlier results",
+           len(core.result_groups(doc)) == 1 and len([o for o in doc.Objects if core.is_result(o)]) == 1 + len(made2),
+           [o.Name for o in doc.Objects])
+    expect("the user's group still survives the second run",
+           doc.getObject("ClashResults") is not None and doc.getObject("Keep") is not None, [o.Name for o in doc.Objects])
+    restore = core.remove_result_objects(doc)
+    expect("removing results deletes only result objects",
+           not [o for o in doc.Objects if core.is_result(o)] and {o.Name for o in doc.Objects} == {"A", "B", "ClashResults", "Keep"},
+           [o.Name for o in doc.Objects])
+    expect("removing results gives back what to restore", restore == {}, restore)
+    App.closeDocument(doc.Name)
+
+    # 14. reports are written as UTF-8, CSV with one line ending per row
+    import tempfile
+    tmp = tempfile.mkdtemp()
+    md_path = os.path.join(tmp, "report.md")
+    r = run([("Gehäuse ✓", box(0, 0, 0)), ("ナット", box(5, 0, 0))])
+    md_out, csv_out = core.write_reports(r, md_path)
+    with open(md_out, "rb") as fh:
+        md_bytes = fh.read()
+    with open(csv_out, "rb") as fh:
+        csv_bytes = fh.read()
+    expect("the markdown report is UTF-8", "Gehäuse ✓".encode() in md_bytes and "ナット".encode() in md_bytes)
+    expect("the CSV has no doubled line endings", b"\r\r\n" not in csv_bytes and csv_bytes.count(b"\r\n") == 2, csv_bytes[:80])
 
 
 try:
