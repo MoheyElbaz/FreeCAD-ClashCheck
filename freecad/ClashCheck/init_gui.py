@@ -9,22 +9,32 @@ The commands, Qt and the geometry code load only when the workbench is first ope
 
 import os
 
+import FreeCAD as App
 import FreeCADGui as Gui
 
-ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources", "icons", "ClashCheck.svg")
+translate = App.Qt.translate
+QT_TRANSLATE_NOOP = App.Qt.QT_TRANSLATE_NOOP
+
+RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
+ICON = os.path.join(RESOURCES, "icons", "ClashCheck.svg")
+
+Gui.addIconPath(os.path.join(RESOURCES, "icons"))
+Gui.addLanguagePath(os.path.join(RESOURCES, "translations"))
+Gui.updateLocale()
 
 
 class ClashCheckWorkbench(Gui.Workbench):
-    MenuText = "Clash Check"
-    ToolTip = "Solid interference check: a clash is solid penetration volume, face contact is a valid fit"
+    MenuText = translate("Workbench", "Clash Check")
+    ToolTip = translate("Workbench", "Solid interference check: a clash is solid penetration volume, face contact is a "
+                                     "valid fit")
     Icon = ICON
 
     def Initialize(self):
         from . import gui
 
         gui.register()
-        self.appendToolbar("Clash Check", gui.COMMANDS)
-        self.appendMenu("Clash Check", gui.COMMANDS)
+        self.appendToolbar(QT_TRANSLATE_NOOP("Workbench", "Clash Check"), gui.COMMANDS)
+        self.appendMenu(QT_TRANSLATE_NOOP("Workbench", "Clash Check"), gui.COMMANDS)
 
     def GetClassName(self):
         return "Gui::PythonWorkbench"

@@ -1,73 +1,137 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Mohey Elbaz
 
-"""Clash Check GUI: commands, progress, red result solids and a results table."""
+"""Clash Check GUI: commands, progress, red result solids and a results table.
+
+Every change to the document (Check, Clear) is one undo step. What Clear restores is kept in the document, on the
+result group, so it still works after the file is saved and reopened.
+"""
 
 import os
 
 import FreeCAD as App
 import FreeCADGui as Gui
-from PySide import QtCore, QtGui
+from PySide import QtGui, QtWidgets
 
 from . import core
 
-ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources", "icons")
+translate = App.Qt.translate
+QT_TRANSLATE_NOOP = App.Qt.QT_TRANSLATE_NOOP
+
 RED = (1.0, 0.0, 0.0)
-_LAST = {}          # doc name -> (result, objects made, {object name: previous transparency})
-_PANEL = []        # the results panel while it is open
+DIM = 75                # transparency of the checked parts while results are shown
+_LAST = {}              # doc name -> (doc, result): the last result of each open document, for Export
+_PANEL = []             # the results panel while it is open
 
 
-def _icon(name):
-    return os.path.join(ICON_DIR, name)
+def _status(text):
+    mw = Gui.getMainWindow()
+    if mw is not None:
+        mw.statusBar().showMessage(text, 10000)
 
 
-def _progress_dialog(total_text="Checking clashes..."):
-    dlg = QtGui.QProgressDialog(total_text, "Cancel", 0, 100, Gui.getMainWindow())
-    dlg.setWindowModality(QtCore.Qt.WindowModal)
-    dlg.setMinimumDuration(0)
-    return dlg
+def _tell(text):
+    """A message the user has to see: the report view, and a message box (not only the report view)."""
+    App.Console.PrintWarning(f"Clash Check: {text}\n")
+    QtWidgets.QMessageBox.information(Gui.getMainWindow(), translate("ClashCheck", "Clash Check"), text)
+
+
+def _ask(text):
+    answer = QtWidgets.QMessageBox.question(Gui.getMainWindow(), translate("ClashCheck", "Clash Check"), text,
+                                            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                                            QtWidgets.QMessageBox.No)
+    return answer == QtWidgets.QMessageBox.Yes
+
+
+def last_result(doc):
+    entry = _LAST.get(doc.Name) if doc is not None else None
+    return entry[1] if entry and entry[0] is doc else None
+
+
+class _DocumentWatch:
+    """Drops a closed document's last result, so a new document that reuses the name never sees it."""
+
+    def slotDeletedDocument(self, doc):
+        _LAST.pop(doc.Name, None)
+
+
+_WATCH = _DocumentWatch()
+App.addDocumentObserver(_WATCH)
+
+
+class _Progress:
+    """FreeCAD's own progress indicator. Escape cancels the check (FreeCAD asks first)."""
+
+    def __init__(self):
+        self.bar = App.Base.ProgressIndicator()
+        self.started = False
+
+    def __call__(self, done, total, text):
+        if not self.started:
+            self.bar.start(translate("ClashCheck", "Checking clashes..."), max(total, 1))
+            self.started = True
+        if done >= total:
+            return
+        try:
+            self.bar.next(True)
+        except Exception as ex:         # the user cancelled
+            raise core.Cancelled() from ex
+
+    def stop(self):
+        if self.started:
+            self.bar.stop()
+            self.started = False
 
 
 class ResultsPanel:
     """Task panel: one row per clash; double-click a row to select and fit that clash solid."""
 
     def __init__(self, doc, result, made):
-        self.doc, self.result, self.made = doc, result, made
-        self.form = QtGui.QWidget()
-        self.form.setWindowTitle("Clash Check results")
-        lay = QtGui.QVBoxLayout(self.form)
-        head = QtGui.QLabel(result.summary())
+        self.doc = doc
+        self.form = QtWidgets.QWidget()
+        self.form.setWindowTitle(translate("ClashCheck", "Clash Check results"))
+        lay = QtWidgets.QVBoxLayout(self.form)
+        head = QtWidgets.QLabel(result.summary())
         head.setWordWrap(True)
         if not result.ok:
             head.setStyleSheet("color: #b00000; font-weight: bold;")
         lay.addWidget(head)
-        self.table = QtGui.QTableWidget(len(result.clashes) + len(result.errors), 4)
-        self.table.setHorizontalHeaderLabels(["A", "B", "volume mm3", "centre (x, y, z)"])
+        self.table = QtWidgets.QTableWidget(len(result.clashes) + len(result.errors), 4)
+        self.table.setHorizontalHeaderLabels([translate("ClashCheck", "A"), translate("ClashCheck", "B"),
+                                              translate("ClashCheck", "volume mm3"),
+                                              translate("ClashCheck", "centre (x, y, z)")])
         r = 0
         for a, b, m in result.errors:
-            for col, txt in enumerate([a, b, "ERROR", m]):
-                it = QtGui.QTableWidgetItem(txt)
+            for col, txt in enumerate([a, b, translate("ClashCheck", "ERROR"), m]):
+                it = QtWidgets.QTableWidgetItem(txt)
                 it.setForeground(QtGui.QBrush(QtGui.QColor("#b00000")))
                 self.table.setItem(r, col, it)
             r += 1
-        self._rows = {}
+        self._rows = {}                 # row -> name of the clash solid (never the object: it may be deleted)
         for k, c in enumerate(result.clashes):
             cx, cy, cz = c.centre
             for col, txt in enumerate([c.piece_a, c.piece_b, f"{c.volume:.4f}", f"({cx:.2f}, {cy:.2f}, {cz:.2f})"]):
-                self.table.setItem(r, col, QtGui.QTableWidgetItem(txt))
-            self._rows[r] = made[k] if k < len(made) else None
+                self.table.setItem(r, col, QtWidgets.QTableWidgetItem(txt))
+            self._rows[r] = made[k].Name if k < len(made) else None
             r += 1
         self.table.resizeColumnsToContents()
         self.table.cellDoubleClicked.connect(self.show_row)
         lay.addWidget(self.table)
 
-    def show_row(self, row, _col):
-        obj = self._rows.get(row)
+    def show_row(self, row, _col=0):
+        name = self._rows.get(row)
+        obj = None
+        try:
+            obj = self.doc.getObject(name) if name else None
+        except Exception:               # the document was closed
+            obj = None
         if obj is None:
-            return
+            _status(translate("ClashCheck", "That clash solid is no longer in the document"))
+            return False
         Gui.Selection.clearSelection()
         Gui.Selection.addSelection(obj)
         Gui.SendMsgToActiveView("ViewSelection")
+        return True
 
     def accept(self):
         return self.reject()
@@ -78,13 +142,41 @@ class ResultsPanel:
         return True
 
     def getStandardButtons(self):
-        return int(QtGui.QDialogButtonBox.Close)
+        close = QtWidgets.QDialogButtonBox.Close
+        try:
+            return int(close)                       # PySide2
+        except TypeError:
+            return close.value                      # PySide6: enums are not ints
+
+
+def _transparency(obj):
+    vo = getattr(obj, "ViewObject", None)
+    return None if vo is None or not hasattr(vo, "Transparency") else vo.Transparency
+
+
+def _restore(doc, restore):
+    for name, value in restore.items():
+        o = doc.getObject(name)
+        if o is not None and not core.is_result(o) and _transparency(o) is not None:
+            o.ViewObject.Transparency = value
+
+
+def _undo_step(doc, name, change):
+    """Run ``change()`` as one undo step named ``name``; on an error the document is left as it was."""
+    doc.openTransaction(name)
+    try:
+        out = change()
+    except Exception:
+        doc.abortTransaction()
+        raise
+    doc.commitTransaction()
+    return out
 
 
 def run(objects=None, tolerance=core.DEFAULT_TOLERANCE, dim_others=True):
     doc = App.ActiveDocument
     if doc is None:
-        App.Console.PrintWarning("Clash Check: no active document\n")
+        _tell(translate("ClashCheck", "There is no active document."))
         return None
     items = core.collect(objects=objects, doc=doc)
     if len(items) < 2:
@@ -94,51 +186,54 @@ def run(objects=None, tolerance=core.DEFAULT_TOLERANCE, dim_others=True):
         if len(items) >= 2:
             App.Console.PrintWarning("Clash Check: fewer than two visible shapes; checking all shape objects\n")
     if len(items) < 2:
-        App.Console.PrintWarning("Clash Check: fewer than two shape objects to check\n")
+        _tell(translate("ClashCheck", "Select two or more shape objects, or open a document that has them."))
         return None
-    dlg = _progress_dialog()
+    progress = _Progress()
+    try:
+        result = core.check(items, tolerance=tolerance, progress=progress)
+    finally:
+        progress.stop()
+    if result.cancelled:
+        # a cancelled check leaves the document as it was: the earlier results and the parts stay untouched
+        App.Console.PrintMessage("Clash Check: cancelled; the document was not changed\n")
+        _status(translate("ClashCheck", "Clash check cancelled; the document was not changed"))
+        return result
 
-    def progress(done, total, text):
-        dlg.setMaximum(max(total, 1))
-        dlg.setValue(done)
-        dlg.setLabelText(f"Checking {text}")
-        QtGui.QApplication.processEvents()
-        if dlg.wasCanceled():
-            raise core.Cancelled()
+    def change():
+        _restore(doc, core.remove_result_objects(doc))
+        dimmed = [it.source for it in items if it.source is not None and _transparency(it.source) is not None]
+        before = {o.Name: _transparency(o) for o in dimmed} if dim_others and result.clashes else {}
+        grp, made = core.make_result_objects(doc, result, restore=before)
+        for o in made:
+            vo = o.ViewObject
+            if vo is not None:
+                vo.ShapeColor = RED
+                vo.LineColor = RED
+                vo.Transparency = 0
+        for name in before:
+            o = doc.getObject(name)
+            try:
+                o.ViewObject.Transparency = DIM
+            except Exception as ex:
+                App.Console.PrintWarning(f"Clash Check: could not dim {o.Label}: {ex}\n")
+        return grp, made
 
-    result = core.check(items, tolerance=tolerance, progress=progress)
-    dlg.close()
-    clear(doc)
-    grp, made = core.make_result_objects(doc, result)
-    previous = {}
-    for o in made:
-        vo = o.ViewObject
-        vo.ShapeColor = RED
-        vo.LineColor = RED
-        vo.Transparency = 0
-    if dim_others and made:
-        for it in items:
-            o = it.source
-            if o is not None and hasattr(o, "ViewObject") and o.ViewObject is not None:
-                try:
-                    previous[o.Name] = o.ViewObject.Transparency
-                    o.ViewObject.Transparency = 75
-                except Exception:
-                    pass
-    _LAST[doc.Name] = (result, made, previous)
+    grp, made = _undo_step(doc, translate("ClashCheck", "Check clashes"), change)
+    _LAST[doc.Name] = (doc, result)
     App.Console.PrintMessage(f"Clash Check: {result.summary()}\n")
     for a, b, m in result.errors:
         App.Console.PrintError(f"Clash Check ERROR (not tested): {a} x {b}: {m}\n")
+    _status(result.summary())
     _show_panel(ResultsPanel(doc, result, made))
     return result
 
 
 def _show_panel(panel):
     """A new run replaces this add-on's own open results panel; another tool's open task dialog (a sketch, a
-    placement) is never closed for it: the results then stay in the report view and the ClashResults group."""
+    placement) is never closed for it: the results then stay in the report view and the result group."""
     if Gui.Control.activeDialog():
         if not _PANEL:
-            App.Console.PrintWarning("Clash Check: another task dialog is open; results are in the ClashResults group\n")
+            _status(translate("ClashCheck", "Another task dialog is open; the results are in the Clash results group"))
             return
         _PANEL.clear()
         Gui.Control.closeDialog()
@@ -150,42 +245,54 @@ def clear(doc=None):
     doc = doc or App.ActiveDocument
     if doc is None:
         return
-    last = _LAST.pop(doc.Name, None)
-    if last:
-        for name, tr in last[2].items():
-            o = doc.getObject(name)
-            if o is not None and o.ViewObject is not None:
-                o.ViewObject.Transparency = tr
-    grp = doc.getObject("ClashResults")
-    if grp is not None:
-        for o in list(grp.Group):
-            doc.removeObject(o.Name)
-        doc.removeObject(grp.Name)
+    _LAST.pop(doc.Name, None)
+    if not [o for o in doc.Objects if core.is_result(o)]:
+        _status(translate("ClashCheck", "There are no clash results to clear"))
+        return
+
+    def change():
+        _restore(doc, core.remove_result_objects(doc))
         doc.recompute()
+
+    _undo_step(doc, translate("ClashCheck", "Clear clash results"), change)
+    if _PANEL:
+        _PANEL.clear()
+        Gui.Control.closeDialog()
+    _status(translate("ClashCheck", "Clash results cleared"))
 
 
 def export(doc=None):
     doc = doc or App.ActiveDocument
-    last = _LAST.get(doc.Name) if doc else None
-    if not last:
-        App.Console.PrintWarning("Clash Check: run a check first\n")
-        return
-    path, _ = QtGui.QFileDialog.getSaveFileName(Gui.getMainWindow(), "Export clash report", "clash-report.md",
-                                                "Markdown (*.md)")
+    result = last_result(doc)
+    if result is None:
+        _tell(translate("ClashCheck", "Run a clash check first."))
+        return None
+    path, _ = QtWidgets.QFileDialog.getSaveFileName(Gui.getMainWindow(), translate("ClashCheck", "Export clash report"),
+                                                    "clash-report.md", translate("ClashCheck", "Markdown (*.md)"))
     if not path:
-        return
-    with open(path, "w") as fh:
-        fh.write(core.report_markdown(last[0]))
-    with open(os.path.splitext(path)[0] + ".csv", "w") as fh:
-        fh.write(core.report_csv(last[0]))
-    App.Console.PrintMessage(f"Clash Check: report written to {path} (+ .csv)\n")
+        return None
+    csv_path = os.path.splitext(path)[0] + ".csv"
+    # the file dialog asked about the .md file; the .csv beside it would be overwritten without a word
+    if os.path.exists(csv_path) and not _ask(translate("ClashCheck", "{} already exists. Replace it?").format(csv_path)):
+        return None
+    try:
+        core.write_reports(result, path, csv_path)
+    except OSError as ex:
+        _tell(translate("ClashCheck", "The report could not be written: {}").format(ex))
+        return None
+    App.Console.PrintMessage(f"Clash Check: report written to {path} and {csv_path}\n")
+    _status(translate("ClashCheck", "Report written to {}").format(path))
+    return path, csv_path
 
 
 class _Run:
     def GetResources(self):
-        return {"Pixmap": _icon("ClashCheck.svg"), "MenuText": "Check clashes",
-                "ToolTip": "Solid penetration (volume > 1e-4 mm3) between the selected objects, or every visible shape "
-                           "of the document. Face contact is not a clash."}
+        return {"Pixmap": "ClashCheck.svg",
+                "MenuText": QT_TRANSLATE_NOOP("ClashCheck_Run", "Check clashes"),
+                "ToolTip": QT_TRANSLATE_NOOP("ClashCheck_Run",
+                                             "Solid penetration (volume > 1e-4 mm3) between the selected objects, or "
+                                             "every visible shape of the document. Face contact is not a clash."),
+                "CmdType": "AlterDoc|ForEdit"}
 
     def Activated(self):
         sel = Gui.Selection.getSelection()
@@ -197,8 +304,11 @@ class _Run:
 
 class _Clear:
     def GetResources(self):
-        return {"Pixmap": _icon("ClashCheckClear.svg"), "MenuText": "Clear clash results",
-                "ToolTip": "Remove the red clash solids and restore the parts' transparency"}
+        return {"Pixmap": "ClashCheckClear.svg",
+                "MenuText": QT_TRANSLATE_NOOP("ClashCheck_Clear", "Clear clash results"),
+                "ToolTip": QT_TRANSLATE_NOOP("ClashCheck_Clear",
+                                             "Remove the red clash solids and restore the parts' transparency"),
+                "CmdType": "AlterDoc|ForEdit"}
 
     def Activated(self):
         clear()
@@ -209,14 +319,16 @@ class _Clear:
 
 class _Export:
     def GetResources(self):
-        return {"Pixmap": _icon("ClashCheckExport.svg"), "MenuText": "Export clash report",
-                "ToolTip": "Write the last result as markdown and CSV"}
+        return {"Pixmap": "ClashCheckExport.svg",
+                "MenuText": QT_TRANSLATE_NOOP("ClashCheck_Export", "Export clash report"),
+                "ToolTip": QT_TRANSLATE_NOOP("ClashCheck_Export", "Write the last result as Markdown and CSV"),
+                "CmdType": "ForEdit"}
 
     def Activated(self):
         export()
 
     def IsActive(self):
-        return App.ActiveDocument is not None and App.ActiveDocument.Name in _LAST
+        return last_result(App.ActiveDocument) is not None
 
 
 COMMANDS = ["ClashCheck_Run", "ClashCheck_Clear", "ClashCheck_Export"]
