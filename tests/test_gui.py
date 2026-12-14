@@ -333,6 +333,25 @@ def main():
     expect("Clear restores the parts after the group was deleted by hand",
            (transparency(doc, "A"), transparency(doc, "B")) == (20, 40), (transparency(doc, "A"), transparency(doc, "B")))
 
+    # 11d2. a check that fails after the group was deleted by hand still lets Clear restore the parts
+    gui.run()
+    for name in results(doc):
+        doc.removeObject(name)
+    real_make = core.make_result_objects
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("forced failure")
+
+    core.make_result_objects = broken
+    try:
+        gui.run()
+    except RuntimeError:
+        pass
+    core.make_result_objects = real_make
+    gui.clear()
+    expect("after a failed check, Clear still restores the parts",
+           (transparency(doc, "A"), transparency(doc, "B")) == (20, 40), (transparency(doc, "A"), transparency(doc, "B")))
+
     # 11e. a copy of a red solid that the user keeps is not deleted by the next Clear
     gui.run()
     solid = [o for o in doc.Objects if core.is_result(o) and o.isDerivedFrom("Part::Feature")][0]
@@ -342,17 +361,23 @@ def main():
            core.result_groups(doc), names(doc))
     App.closeDocument(doc.Name)
 
-    # 11f. a file saved by Clash Check 0.1: its results are removed and its dimmed parts set back to opaque
-    doc = assembly("gui_legacy")
-    old = doc.addObject("App::DocumentObjectGroup", "ClashResults001")
-    core._mark_result(old)                           # 0.1 marked the group but kept no restore map
-    doc.getObject("A").ViewObject.Transparency = 75
-    doc.getObject("B").ViewObject.Transparency = 75
-    gui.clear()
-    expect("Clear removes 0.1 results and sets their dimmed parts back",
-           not core.result_groups(doc) and (transparency(doc, "A"), transparency(doc, "B")) == (0, 0),
-           (names(doc), transparency(doc, "A"), transparency(doc, "B")))
-    App.closeDocument(doc.Name)
+    # 11f. a file saved by Clash Check 0.1 (no restore map): its results are removed, and the parts at 75 % are set
+    # back to opaque only if the user says so (0.1 did not record which parts it dimmed)
+    for answer in (False, True):
+        doc = assembly(f"gui_legacy_{int(answer)}")
+        old = doc.addObject("App::DocumentObjectGroup", "ClashResults001")
+        core._mark_result(old)                       # 0.1 marked the group but kept no restore map
+        doc.getObject("A").ViewObject.Transparency = 75
+        doc.getObject("B").ViewObject.Transparency = 75
+        ASKED.clear()
+        ANSWER[0] = answer
+        gui.clear()
+        got = (transparency(doc, "A"), transparency(doc, "B"))
+        expect(f"Clear removes 0.1 results and asks first ({'yes' if answer else 'no'})",
+               not core.result_groups(doc) and len(ASKED) == 1 and got == ((0, 0) if answer else (75, 75)),
+               (names(doc), ASKED, got))
+        App.closeDocument(doc.Name)
+    ANSWER[0] = False
 
     # 11g. Escape: whatever FreeCAD's progress indicator raises on cancel becomes a cancelled check
     for kind in (RuntimeError, App.Base.FreeCADAbort):

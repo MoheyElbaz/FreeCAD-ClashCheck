@@ -14,7 +14,7 @@ Fixes from the FreeCAD Addon Index review ([FreeCAD/Addons#233](https://github.c
 - A cancelled check no longer changes the document.
 - What Clear restores is kept on the results group in the document, so Clear works after a save and reopen. If the
   group is deleted by hand, Clear still restores the parts in the same session. Results saved by 0.1 are removed by
-  Clear, and their dimmed parts set back to opaque.
+  Clear; 0.1 kept no record of the parts it dimmed, so it asks before setting parts at 75 % back to opaque.
 - Clear deletes only the results group and the red solids in it: a copy of a red solid kept elsewhere stays.
 - Export follows undo and redo, and a closed document's results are dropped, so a new document with the same name
   never gets them.

@@ -200,18 +200,26 @@ def _restore(doc, restore, only_dimmed=False):
         o.ViewObject.Transparency = value
 
 
-def _take_results(doc):
+def _ask_legacy(doc):
+    """A file saved by Clash Check 0.1 kept no record of the parts it dimmed. Ask before setting the parts at its
+    transparency back to opaque: one may be at 75 % on purpose."""
+    if not any(core.is_legacy(g) for g in core.result_groups(doc)):
+        return False
+    return _ask(translate("ClashCheck", "This file has results from Clash Check 0.1, which did not record the parts' "
+                                        "transparency. Set the parts at 75 % transparency back to opaque?"))
+
+
+def _take_results(doc, reset_legacy=False):
     """Remove every result set and give the parts back their transparency: what each result group kept; for parts
     whose group the user deleted, what this session remembers; for a file saved by Clash Check 0.1 (which kept
-    nothing), opaque."""
-    legacy = any(core.is_legacy(g) for g in core.result_groups(doc))
+    nothing), opaque, if the user said so (``reset_legacy``), and only for shape objects a check would test."""
     remembered = _DIMMED.pop(doc.Name, {})
     kept = core.remove_result_objects(doc)
     _restore(doc, kept)
     _restore(doc, {k: v for k, v in remembered.items() if k not in kept}, only_dimmed=True)
-    if legacy:
-        old = {o.Name: 0 for o in doc.Objects if o.Name not in kept and o.Name not in remembered}
-        _restore(doc, old, only_dimmed=True)
+    if reset_legacy:
+        parts = {it.source.Name for it in core.collect(doc=doc, visible_only=False) if it.source is not None}
+        _restore(doc, {n: 0 for n in parts if n not in kept and n not in remembered}, only_dimmed=True)
         App.Console.PrintMessage("Clash Check: results from Clash Check 0.1 removed; dimmed parts set back to opaque\n")
 
 
@@ -246,12 +254,18 @@ def _busy(doc):
 
 
 def _undo_step(doc, name, change):
-    """Run ``change()`` as one undo step named ``name``; on an error the document is left as it was."""
+    """Run ``change()`` as one undo step named ``name``; on an error the document, and what this session remembers
+    about it, are left as they were."""
+    remembered = _DIMMED.get(doc.Name)
     doc.openTransaction(name)
     try:
         out = change()
     except Exception:
         doc.abortTransaction()
+        if remembered is None:
+            _DIMMED.pop(doc.Name, None)
+        else:
+            _DIMMED[doc.Name] = remembered
         raise
     doc.commitTransaction()
     return out
@@ -288,9 +302,10 @@ def run(objects=None, tolerance=core.DEFAULT_TOLERANCE, dim_others=True):
         return result
 
     run_id = uuid.uuid4().hex
+    reset_legacy = _ask_legacy(doc)
 
     def change():
-        _take_results(doc)
+        _take_results(doc, reset_legacy)
         dimmed = [it.source for it in items if it.source is not None and _transparency(it.source) is not None]
         before = {o.Name: _transparency(o) for o in dimmed} if dim_others and result.clashes else {}
         grp, made = core.make_result_objects(doc, result, restore=before, run=run_id)
@@ -347,8 +362,10 @@ def clear(doc=None):
         _tell(translate("ClashCheck", "Another tool is editing the document. Finish or cancel it, then clear again."))
         return
 
+    reset_legacy = _ask_legacy(doc)
+
     def change():
-        _take_results(doc)
+        _take_results(doc, reset_legacy)
         doc.recompute()
 
     _undo_step(doc, translate("ClashCheck", "Clear clash results"), change)
