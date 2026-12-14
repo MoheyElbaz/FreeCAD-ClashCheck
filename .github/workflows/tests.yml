@@ -77,3 +77,20 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24" "$RUNNER_TEMP/squashfs-root/AppRun" tests/test_gui.py \
             | tee "$RUNNER_TEMP/gui.log"
           grep -q '^ALL PASSED' "$RUNNER_TEMP/gui.log"
+
+      - name: Install into the Mod folder and load it (Xvfb)
+        # as the Addon Manager installs it: FreeCAD must find the add-on at startup with this package.xml
+        timeout-minutes: 10
+        env:
+          FREECAD_USER_HOME: ${{ runner.temp }}/freecad-install
+        run: |
+          set -o pipefail
+          mkdir -p "$FREECAD_USER_HOME"
+          app="$RUNNER_TEMP/squashfs-root/AppRun"
+          mod=$("$app" freecadcmd -c "import FreeCAD, os; os.write(1, ('MODDIR=' + FreeCAD.getUserAppDataDir() + 'Mod\\n').encode())" \
+            | sed -n 's/^MODDIR=//p')
+          echo "Mod folder: $mod"
+          mkdir -p "$mod/ClashCheck"
+          git archive HEAD | tar -x -C "$mod/ClashCheck"
+          xvfb-run -a -s "-screen 0 1280x1024x24" "$app" tests/test_install.py | tee "$RUNNER_TEMP/install.log"
+          grep -q '^ALL PASSED' "$RUNNER_TEMP/install.log"
