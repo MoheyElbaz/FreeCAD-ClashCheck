@@ -52,7 +52,8 @@ Switch to the **Clash Check** workbench. It has three commands:
   and reopened. It only ever deletes objects Clash Check made.
 - **Export clash report** writes the last result as Markdown and CSV (UTF-8), and asks before replacing a CSV file.
 
-A check and a Clear are each one undo step (**Edit → Undo**). A cancelled check leaves the document as it was.
+A check and a Clear are each one undo step (**Edit → Undo**). A cancelled check leaves the document as it was. While
+another tool is editing (a sketch, a placement), Check and Clear wait: finish or cancel that tool first.
 
 Part features, App::Links and App::Part containers are all supported, each in its global placement. A compound (for
 example an imported board with its components) is split into its children, and each child is reported as
@@ -92,8 +93,9 @@ code in the checkout they run from, also when another copy is installed in FreeC
 The core tests assert measured volumes and boxes: face contact, a 0.1 mm penetration, two separate penetrations, a part
 wholly inside another, the tolerance boundary, curved contact, compound children, a forced boolean failure, App::Link
 and App::Part placements, repeated runs, parts that share a label, and a user's own group named `ClashResults`.
-The GUI tests cover undo, Clear, cancel, a failure part way through, save and reopen, closed documents, the results
-table and Export.
+The GUI tests cover undo and redo, Clear, cancel, a failure part way through, save and reopen, closed documents,
+another tool editing, results from 0.1, the results table and Export. `tests/test_install.py` checks that the add-on
+loads from a real Mod folder.
 
 `ruff` and `bandit` run in CI with the settings in `pyproject.toml`.
 
